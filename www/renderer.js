@@ -1197,6 +1197,7 @@ function isScheduleArchived(schedule) {
 
 function scheduleEndDateTime(schedule) {
     if (!schedule?.endDate || schedule.endDate === 'Ongoing') return null;
+    if (schedule.durationEndTime) return dateTimeFromParts(schedule.endDate, schedule.durationEndTime);
     const times = getScheduleTimes(schedule);
     if (times.length > 0) {
         const latest = times.slice().sort((a, b) => timeToMinutes(b) - timeToMinutes(a))[0];
@@ -1211,7 +1212,7 @@ function scheduleEndDateTime(schedule) {
 function scheduleHasFinished(schedule, now = new Date()) {
     if (!schedule || schedule.status === 'discontinued') return false;
     if (schedule.status === 'completed') return true;
-    if (schedule.freq === 'ONCE' || schedule.isOneTime) return false;
+    if (schedule.freq === 'ONCE') return false;
     const end = scheduleEndDateTime(schedule);
     return !!end && end < now && !scheduleHasOutstandingRequiredDose(schedule, now);
 }
@@ -1583,7 +1584,7 @@ const guidedHelpTips = [
     { selector: '#sched-calculated-dose', text: 'This read-only preview shows the actual dose delivered from the selected strength and quantity. Verify it before adding to pending medications.' },
     { selector: '#sched-freq', text: 'Frequency controls future calendar blocks, date-range labels, missed-dose logic, and every-X-hours previews. For one-time doses, no end date is needed.' },
     { selector: '#sched-weekday-container', text: 'For weekly-style frequencies, select the days that apply. If a late dose should shift the future pattern, edit the administration as late so PharmAtlas can adjust the schedule.' },
-    { selector: '#sched-time-fields', text: 'Administration times should reflect when the dose is intended to be due. BID/TID/QID and every-X-hours orders can have multiple times on the same line/label.' },
+    { selector: '#sched-time-fields', text: 'Administration times should reflect when the dose is intended to be due. Schedules with multiple daily doses or an hourly interval can have multiple times on the same line/label.' },
     { selector: '#sched-indication', text: 'Used for / Indication is optional, but helpful on summaries, caregiver handoffs, and medication reviews.' },
     { selector: '#sched-instructions', text: 'Use instructions for patient-facing directions such as take with food, apply to affected area, shake well, or separate from another product.' },
     { selector: '#pending-schedule-list', text: 'Pending medications are not active yet. Review, modify, link medications, or remove mistakes here before clicking Schedule Medications.' },
@@ -1603,7 +1604,7 @@ const guidedHelpTips = [
     { selector: '#recipe-ingredients', text: 'Ingredients can come from inventory or be custom non-inventory components. Inventory ingredients can be scanned and subtracted during preparation.' },
     { selector: '#recipe-prep-panel', text: 'Use the prep panel to verify ingredients, enter prepared quantity, beyond-use date, optional lot/batch, and preview the bottle label before adding to inventory.' },
     { selector: '#vital-member', text: 'Select the member before entering readings so graphs, goals, PDFs, and provider-send reports stay attached to the correct profile.' },
-    { selector: '#vital-type', text: 'Choose the monitoring type. PharmAtlas supports vitals and medication/lab monitoring such as INR, drug levels, and custom therapeutic goals.' },
+    { selector: '#vital-type', text: 'Choose what to track, such as blood pressure, blood clotting tests, medication levels, or a custom measurement.' },
     { selector: '#member-calendar-grid', text: 'The member calendar mirrors scheduled doses for this person. Upcoming doses turn orange near due time, overdue doses turn red, and completed days turn green.' },
     { selector: '#member-active-meds', text: 'Active medications show timelines, linked medication groups, labels, administration, discontinuation, and medication-specific audit history.' },
     { selector: '#member-med-review', text: 'Medication/Supplements Summary is a practical current list for caregivers or providers. Choose what medications and columns to include before printing or saving PDF.' },
@@ -1772,6 +1773,7 @@ function readCustomScheduleEditor(prefix) {
 }
 
 window.renderFrequencyControls = function(prefix, existingTimes = null, existingCustomSchedule = null) {
+    if (!document.getElementById(`${prefix}-end`)) setStaticMedicationDuration(prefix);
     const ids = getFieldIds(prefix);
     const rawFreq = document.getElementById(ids.freq).value;
     const prnScheduleFreq = rawFreq === 'PRN' ? (document.getElementById(ids.prnScheduleFreq)?.value || '') : '';
@@ -1783,7 +1785,6 @@ window.renderFrequencyControls = function(prefix, existingTimes = null, existing
     const endInput = document.getElementById(prefix === 'mod' ? 'mod-end' : 'sched-end');
     if (endInput) {
         endInput.disabled = freq === 'ONCE';
-        if (freq === 'ONCE') endInput.value = '';
     }
 
     const qodContainer = document.getElementById(ids.qodContainer);
@@ -1817,11 +1818,13 @@ window.renderFrequencyControls = function(prefix, existingTimes = null, existing
     container.innerHTML = '';
     if (freq === 'CUSTOM') {
         renderCustomScheduleEditor(prefix, existingCustomSchedule);
+        refreshStaticMedicationDuration(prefix);
         if (prefix === 'sched') updateScheduleStartPreview();
         return;
     }
     if (rawFreq === 'PRN' && !freq) {
-        container.innerHTML = '<span style="font-size:11px;">No scheduled PRN frequency selected.</span>';
+        container.innerHTML = '<span style="font-size:11px;">No optional times for as-needed doses.</span>';
+        refreshStaticMedicationDuration(prefix);
         if (prefix === 'sched') updateScheduleStartPreview();
         return;
     }
@@ -1854,6 +1857,7 @@ window.renderFrequencyControls = function(prefix, existingTimes = null, existing
         document.getElementById(prefix === 'mod' ? 'mod-end' : 'sched-end')?.addEventListener('input', update);
         renderIntervalPreview(prefix);
     }
+    refreshStaticMedicationDuration(prefix);
     if (prefix === 'sched') updateScheduleStartPreview();
 };
 
@@ -1879,11 +1883,11 @@ function collectFrequencyDetails(prefix) {
 
     if (freq === 'PRN') {
         if (document.getElementById(ids.prnMaxDoses)?.value && (!Number.isInteger(prnMaxDoses) || prnMaxDoses < 1)) {
-            void appAlert("PRN maximum doses must be 1 or higher.");
+            void appAlert("The as-needed dose limit must be 1 or higher.");
             return null;
         }
         if (document.getElementById(ids.prnWindowHours)?.value && (!Number.isInteger(prnWindowHours) || prnWindowHours < 1 || prnWindowHours > 168)) {
-            void appAlert("PRN maximum window must be between 1 and 168 hours.");
+            void appAlert("The as-needed time window must be between 1 and 168 hours.");
             return null;
         }
         if (!timingFreq) {
@@ -1990,7 +1994,7 @@ function setWeekdaySelections(containerId, weekdays = []) {
 }
 
 const defaultCareReminderTypes = {
-    bp: { label: 'Check BP', noun: 'blood pressure', vitalType: 'bp', icon: 'BP', color: '#dff0ff' },
+    bp: { label: 'Check blood pressure', noun: 'blood pressure', vitalType: 'bp', icon: 'BP', color: '#dff0ff' },
     hr: { label: 'Check heart rate', noun: 'heart rate', vitalType: 'bp', icon: 'HR', color: '#e8f0ff' },
     weight: { label: 'Check weight', noun: 'weight', vitalType: 'weight', icon: 'WT', color: '#e8ffe8' },
     glucose: { label: 'Check blood sugar', noun: 'blood sugar', vitalType: 'glucose', icon: 'BG', color: '#fff4c8' },
@@ -2458,7 +2462,10 @@ function renderMonitoringParameterOptions(prefix, selectedTypes = null, memberId
 function monitoringDateRange(prefix) {
     const sourceIds = monitoringSourceDateIds(prefix);
     const start = document.getElementById(sourceIds.start)?.value || localDateKey();
-    const end = document.getElementById(sourceIds.end)?.value || '';
+    const duration = document.getElementById(`${prefix}-duration`);
+    const end = readMedicationDuration(duration).mode !== 'range'
+        ? (duration.dataset.computedEnd || '')
+        : (document.getElementById(sourceIds.end)?.value || '');
     return { start, end: end === 'Ongoing' ? '' : end };
 }
 
@@ -2606,7 +2613,7 @@ window.openMonitoringParameterTypeManager = async function() {
                 <strong>Built-in types:</strong>
                 ${Object.values(defaultCareReminderTypes).map(type => `<span class="monitoring-parameter-chip selected" style="--parameter-color:${escapeHtml(type.color)};"><span class="monitoring-parameter-icon">${escapeHtml(type.icon)}</span>${escapeHtml(type.label)}</span>`).join('')}
             </div>
-            <div class="form-help">Create reusable checks such as INR, peak flow, wound status, symptoms, or medication levels. Keep simple tasks as Completed task / note. Numeric checks can show target and critical status and can optionally prompt a medication hold.</div>
+            <div class="form-help">Create reusable checks such as blood clotting tests, peak flow, wound status, symptoms, or medication levels. Keep simple tasks as Completed task / note. Numeric checks can show target and critical status and can optionally prompt a medication hold.</div>
             <div data-monitoring-type-error class="monitoring-type-error" style="display:none;"></div>
             <div id="monitoring-type-manager-rows" class="monitoring-type-manager-rows">${rows || '<div class="empty-state">No custom parameter types yet.</div>'}</div>
             <button type="button" onclick="addMonitoringParameterTypeManagerRow()">+ Add Type</button>
@@ -3199,7 +3206,7 @@ function careReminderLogFieldsHtml(reminder, targetType, now = new Date()) {
             : `<div class="field-row" style="margin-top:8px;">
                     <label>Systolic:</label><input name="systolic" type="number" step="1" style="width:70px;">
                     <label>Diastolic:</label><input name="diastolic" type="number" step="1" style="width:70px;">
-                    <label>HR / pulse:</label><input name="hr" type="number" step="1" style="width:70px;"> <span>bpm optional</span>
+                    <label>Heart rate:</label><input name="hr" type="number" step="1" style="width:70px;"> <span>beats per minute (optional)</span>
                 </div>`;
     } else if (targetType === 'weight') {
         fields = `<div class="field-row" style="margin-top:8px;">
@@ -3567,7 +3574,7 @@ function collectMemberGoals() {
         return null;
     }
     if (goals.bp.systolicHigh <= goals.bp.systolicLow || goals.bp.diastolicHigh <= goals.bp.diastolicLow) {
-        void appAlert('BP high goals must be greater than BP low goals.', 'Goal Needs Review');
+        void appAlert('The upper blood pressure goals must be greater than the lower goals.', 'Goal Needs Review');
         return null;
     }
     if (goals.hr.high <= goals.hr.low) {
@@ -3843,6 +3850,7 @@ function setCombinationSharedBasis(prefix = 'med', components = []) {
 }
 
 window.updateCombinationPreview = function(prefix = 'med') {
+    updateInventoryDoseLimit(prefix);
     const config = comboEditorConfig(prefix);
     const list = document.getElementById(config.rowListId);
     const preview = document.getElementById(config.previewId);
@@ -3907,9 +3915,33 @@ function formatPrescribedDose(med, doseQty) {
         }).join('/');
     }
 
-    const medUnits = String(med.units || '');
-    const doseUnit = medUnits.includes('/') ? medUnits.split('/')[0] : medUnits;
-    return `${formatAmount(parseAmount(med.strength) * qty)}${doseUnit}`;
+    const normalized = normalizeSingleStrengthSpec(med, splitUnitBasis(med.units || '').activeUnit || 'mg');
+    const concentration = Number.isFinite(parseAmount(normalized.strength, NaN))
+        ? parseAmount(normalized.strength)
+        : parseAmount(med.strength);
+    return `${formatAmount(concentration * qty)}${normalized.activeUnit || splitUnitBasis(med.units || '').activeUnit || med.units || ''}`;
+}
+
+function simpleLiquidDoseSpec(med) {
+    if (!med?.isLiquid || med.isCombination) return null;
+    const volumeUnit = med.administrationUnit || defaultAdministrationUnitForFormulation(med.formulation);
+    if (doseMeasurementUnit(volumeUnit) !== 'ml') return null;
+    const strength = medicationStrengthPerDoseUnit(med, volumeUnit);
+    return strength ? { concentration: strength.amount, doseUnit: strength.unit, volumeUnit } : null;
+}
+
+function liquidVolumeForDose(med, desiredDose) {
+    const spec = simpleLiquidDoseSpec(med);
+    const dose = parseAmount(desiredDose, NaN);
+    if (!spec || !Number.isFinite(dose) || dose <= 0) return NaN;
+    return dose / spec.concentration;
+}
+
+function liquidDoseForVolume(med, volume) {
+    const spec = simpleLiquidDoseSpec(med);
+    const qty = parseAmount(volume, NaN);
+    if (!spec || !Number.isFinite(qty) || qty <= 0) return NaN;
+    return qty * spec.concentration;
 }
 
 function formatQtyForSchedule(schedule, med) {
@@ -4138,7 +4170,7 @@ function normalizeNewScheduleStart(schedule, behavior = 'remaining', now = new D
             while (nextMinutes <= (now.getHours() * 60 + now.getMinutes())) nextMinutes += interval * 60;
             if (nextMinutes >= 1440) {
                 schedule.startDate = addDaysKey(today, 1);
-                schedule.startTime = requested;
+                schedule.startTime = minutesToTime(nextMinutes);
             } else {
                 schedule.startTime = `${String(Math.floor(nextMinutes / 60)).padStart(2, '0')}:${String(nextMinutes % 60).padStart(2, '0')}`;
             }
@@ -4194,6 +4226,136 @@ function normalizeNewScheduleStart(schedule, behavior = 'remaining', now = new D
 
 const startBehaviorFrequencies = new Set(['QD', 'Nightly', 'BID', 'TID', 'QID', 'QOD', 'QXH']);
 
+const maximumCourseCount = 1000;
+
+function scheduleCourse(schedule, mode, rawCount, { keepEnd = false } = {}) {
+    if (!schedule.startDate || !parseLocal(schedule.startDate)) return { error: 'Choose a start date.' };
+    if (mode === 'range' || schedule.freq === 'ONCE') {
+        return { durationMode: 'range', durationCount: null, durationEndTime: '', endDate: schedule.freq === 'ONCE' ? schedule.startDate : schedule.endDate || 'Ongoing' };
+    }
+    const count = Number(rawCount);
+    if (!Number.isInteger(count) || count < 1 || count > maximumCourseCount) {
+        return { error: `Enter a whole number from 1 to ${maximumCourseCount}.` };
+    }
+    if (mode === 'doses' && schedule.freq === 'PRN') return { error: 'As-needed medications can use days or an end date, not a scheduled dose count.' };
+    const endDate = mode === 'days' ? addDaysKey(schedule.startDate, count - 1)
+        : (keepEnd ? schedule.endDate : 'Ongoing');
+    const draft = { ...schedule, endDate: endDate || 'Ongoing', durationEndTime: '' };
+    const target = mode === 'doses' ? count : 1;
+    if (mode === 'days' && schedule.freq === 'PRN') return { durationMode: mode, durationCount: count, endDate, durationEndTime: '' };
+    const horizon = draft.endDate === 'Ongoing' ? 3660 : Math.min(3660, daysBetween(draft.endDate, draft.startDate));
+    let seen = 0;
+    let firstDose = null;
+    for (let offset = 0; offset <= horizon; offset++) {
+        const date = addDaysKey(draft.startDate, offset);
+        for (const instance of getScheduleInstancesForDate(draft, date)) {
+            if (timeToMinutes(instance.time) === null) continue;
+            firstDose ||= instance;
+            if (++seen === target) {
+                return { durationMode: mode, durationCount: count, endDate: mode === 'doses' ? date : endDate,
+                    durationEndTime: mode === 'doses' ? instance.time : '', firstDose };
+            }
+        }
+    }
+    return { error: mode === 'doses' ? 'The selected timing cannot produce that many doses in the available date range.' : 'No scheduled dose falls within those days.' };
+}
+
+function applyScheduleCourse(schedule, mode, count, options) {
+    const { firstDose, ...course } = scheduleCourse(schedule, mode, count, options);
+    if (!course.error) Object.assign(schedule, course);
+    return course.error;
+}
+
+function medicationDurationFieldsHtml(prefix, schedule = {}) {
+    const mode = schedule.durationMode || 'range';
+    return `
+        <label>Duration<select data-duration-mode>
+            <option value="range" ${mode === 'range' ? 'selected' : ''}>End date / until stopped</option>
+            <option value="days" ${mode === 'days' ? 'selected' : ''}>For a number of days</option>
+            <option value="doses" ${mode === 'doses' ? 'selected' : ''}>For a number of doses</option>
+        </select></label>
+        <label data-duration-end>End date<input type="date" ${prefix ? `id="${prefix}-end"` : 'name="endDate"'} value="${escapeHtml(schedule.endDate === 'Ongoing' ? '' : (schedule.endDate || ''))}"></label>
+        <label data-duration-quantity hidden><span data-duration-unit></span><input data-duration-count type="number" min="1" max="${maximumCourseCount}" step="1" value="${escapeHtml(schedule.durationCount || '')}"></label>
+        <output data-duration-result aria-live="polite"></output>`;
+}
+
+function readMedicationDuration(root) {
+    return { mode: root?.querySelector('[data-duration-mode]')?.value || 'range', count: root?.querySelector('[data-duration-count]')?.value || '' };
+}
+
+function syncMedicationDuration(root, draft, behavior = null) {
+    if (!root || !draft) return null;
+    const selector = root.querySelector('[data-duration-mode]');
+    const option = selector.querySelector('option[value="doses"]');
+    option.disabled = draft.freq === 'PRN';
+    if (option.disabled && selector.value === 'doses') selector.value = 'range';
+    const { mode, count } = readMedicationDuration(root);
+    root.hidden = draft.freq === 'ONCE';
+    root.querySelector('[data-duration-end]').hidden = mode !== 'range';
+    root.querySelector('[data-duration-quantity]').hidden = mode === 'range';
+    root.querySelector('[data-duration-unit]').textContent = mode === 'doses' ? 'Number of doses' : 'Number of days';
+    const output = root.querySelector('[data-duration-result]');
+    output.textContent = '';
+    delete root.dataset.computedEnd;
+    delete root.dataset.computedEndTime;
+    if (mode === 'range' || root.hidden) return null;
+    const candidate = { ...draft, endDate: 'Ongoing' };
+    if (behavior !== null) normalizeNewScheduleStart(candidate, behavior);
+    const plan = scheduleCourse(candidate, mode, count);
+    output.textContent = plan.error
+        ? (count ? plan.error : '')
+        : (plan.durationEndTime ? `Final scheduled dose: ${plan.endDate} at ${plan.durationEndTime}` : `Through ${plan.endDate}`);
+    if (!plan.error) {
+        root.dataset.computedEnd = plan.endDate;
+        root.dataset.computedEndTime = plan.durationEndTime;
+    }
+    return plan.error ? null : plan;
+}
+
+function setStaticMedicationDuration(prefix, schedule = {}) {
+    const root = document.getElementById(`${prefix}-duration`);
+    if (!root) return;
+    root.innerHTML = medicationDurationFieldsHtml(prefix, schedule);
+    root.oninput = root.onchange = () => {
+        refreshStaticMedicationDuration(prefix);
+        if (prefix === 'sched') updateScheduleStartPreview();
+        syncMonitoringParameterScheduleUi(prefix);
+    };
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    for (const prefix of ['sched', 'mod']) {
+        if (!document.getElementById(`${prefix}-end`)) setStaticMedicationDuration(prefix);
+        const panel = document.getElementById(prefix === 'mod' ? 'order-modifier-modal' : 'panel-schedules');
+        panel?.addEventListener('change', event => {
+            if (event.target.closest('.medication-duration, .monitoring-reminder-panel') || !event.target.matches('input[type="time"], input[type="date"], input[type="checkbox"], input[type="number"]')) return;
+            if (readMedicationDuration(document.getElementById(`${prefix}-duration`)).mode !== 'range') refreshStaticMedicationDuration(prefix);
+        });
+    }
+});
+
+function refreshStaticMedicationDuration(prefix) {
+    const root = document.getElementById(`${prefix}-duration`);
+    if (!root) return null;
+    if (!root.firstElementChild) setStaticMedicationDuration(prefix);
+    const ids = getFieldIds(prefix);
+    const value = id => document.getElementById(id)?.value || '';
+    const freq = value(ids.freq);
+    const timingFreq = freq === 'PRN' ? value(ids.prnScheduleFreq) : freq;
+    const times = Array.from(document.querySelectorAll(`#${ids.timeFields} input[type="time"]`), input => input.value).filter(Boolean);
+    const custom = timingFreq === 'CUSTOM' ? readCustomScheduleEditor(prefix) : null;
+    const startDate = timingFreq === 'QOD' ? (value(ids.qodStart) || value(`${prefix}-start`)) : value(`${prefix}-start`);
+    return syncMedicationDuration(root, {
+        id: 'duration-preview', freq, prnScheduleFreq: freq === 'PRN' ? timingFreq : '',
+        startDate, endDate: value(`${prefix}-end`) || 'Ongoing', startTime: times[0], times,
+        intervalHours: Number(value(ids.intervalHours)), intervalWeeks: Number(value(ids.intervalWeeks)),
+        qodStart: startDate, monthlyAnchor: value(ids.monthlyAnchor),
+        weekdays: Array.from(document.querySelectorAll(`#${ids.weekdayContainer} input:checked`), input => Number(input.value)),
+        customTimesByWeekday: custom?.customTimesByWeekday || {},
+        includeTodayTime: value('sched-include-today-time')
+    }, prefix === 'sched' ? (value('sched-start-behavior') || 'remaining') : null);
+}
+
 function compactScheduleDateLabel(dateKey) {
     const value = parseLocal(dateKey);
     return value ? `${value.getMonth() + 1}/${value.getDate()}` : dateKey;
@@ -4210,6 +4372,9 @@ function scheduleStartCalendarPreviewHtml(sourceSchedule, behavior = 'remaining'
     const schedule = JSON.parse(JSON.stringify(sourceSchedule));
     schedule.id = `start-preview-${Date.now()}`;
     normalizeNewScheduleStart(schedule, behavior, now);
+    if (sourceSchedule.durationMode && sourceSchedule.durationMode !== 'range') {
+        applyScheduleCourse(schedule, sourceSchedule.durationMode, sourceSchedule.durationCount);
+    }
     const firstDate = localDateKey(now);
     const days = Array.from({ length: 5 }, (_, index) => addDaysKey(firstDate, index));
     const cells = days.map(date => {
@@ -4246,7 +4411,7 @@ function mainScheduleStartPreviewDraft() {
         freq: rawFreq,
         prnScheduleFreq: rawFreq === 'PRN' ? freq : '',
         startDate,
-        endDate: document.getElementById('sched-end')?.value || 'Ongoing',
+        endDate: readMedicationDuration(document.getElementById('sched-duration')).mode === 'range' ? (document.getElementById('sched-end')?.value || 'Ongoing') : 'Ongoing',
         qodStart: freq === 'QOD' ? startDate : '',
         times,
         startTime,
@@ -4276,6 +4441,11 @@ window.updateScheduleStartPreview = function() {
         schedule.includeTodayTime = safeTime;
     }
     wrap.style.display = relevant ? '' : 'none';
+    const course = refreshStaticMedicationDuration('sched');
+    if (course) {
+        schedule.durationMode = course.durationMode;
+        schedule.durationCount = course.durationCount;
+    }
     preview.style.display = relevant ? '' : 'none';
     preview.innerHTML = relevant
         ? scheduleStartCalendarPreviewHtml(schedule, document.getElementById('sched-start-behavior')?.value || 'remaining')
@@ -4327,7 +4497,7 @@ function getBaseScheduleInstancesForDate(schedule, dateStr) {
                 time: instance.time,
                 key: scheduleInstanceKey(schedule.id, instance.date, instance.time)
             }));
-        return baseInstances;
+        return baseInstances.filter(instance => dateStr !== schedule.endDate || !schedule.durationEndTime || instance.time <= schedule.durationEndTime);
     }
     const times = dateStr === schedule.startDate && Array.isArray(schedule.firstDayTimes)
         ? schedule.firstDayTimes.filter(Boolean)
@@ -4338,6 +4508,7 @@ function getBaseScheduleInstancesForDate(schedule, dateStr) {
         ];
     }
     const baseInstances = times
+        .filter(time => dateStr !== schedule.endDate || !schedule.durationEndTime || time <= schedule.durationEndTime)
         .slice()
         .sort((a, b) => timeToMinutes(a) - timeToMinutes(b))
         .map(time => ({ date: dateStr, time, key: scheduleInstanceKey(schedule.id, dateStr, time) }));
@@ -5063,7 +5234,7 @@ function collectNamedInputs(container) {
     return result;
 }
 
-function showActionModal(title, bodyHtml, confirmText = 'OK', collectFn = null) {
+function showActionModal(title, bodyHtml, confirmText = 'OK', collectFn = null, { messageType = '' } = {}) {
     const modal = ensureActionModal();
     const windowEl = modal.querySelector('.action-modal-window');
     const body = modal.querySelector('#action-modal-body');
@@ -5080,20 +5251,23 @@ function showActionModal(title, bodyHtml, confirmText = 'OK', collectFn = null) 
     body.innerHTML = bodyHtml;
     windowEl?.classList.remove('in-app-maximized');
     windowEl?.classList.toggle('action-modal-window-wide', isTaskbarWindow);
+    windowEl?.classList.toggle('action-modal-message', !!messageType);
     const hideOk = confirmText === false || confirmText === null || confirmText === '';
     ok.style.display = hideOk ? 'none' : '';
     ok.innerText = hideOk ? 'OK' : confirmText;
-    cancel.style.display = '';
+    cancel.style.display = messageType === 'alert' ? 'none' : '';
     enhanceButtonIcons(body);
     renderGuidedHelpTips(body);
     if (minimize) minimize.style.display = isTaskbarWindow ? '' : 'none';
     if (maximize) {
+        maximize.style.display = messageType ? 'none' : '';
         maximize.setAttribute('aria-label', 'Maximize');
         maximize.title = 'Maximize window';
         maximize.onclick = () => window.toggleInAppWindowMaximize(maximize);
     }
     modal.style.display = 'flex';
     makeInAppWindowInteractive(windowEl);
+    if (messageType) (messageType === 'alert' ? ok : cancel).focus();
     if (isTaskbarWindow) {
         registerWorkspaceTask(taskId, title, () => {
             modal.style.display = 'flex';
@@ -5116,7 +5290,7 @@ function showActionModal(title, bodyHtml, confirmText = 'OK', collectFn = null) 
             if (minimize) minimize.onclick = null;
             if (maximize) maximize.onclick = null;
             resetInAppWindowBounds(windowEl);
-            windowEl?.classList.remove('action-modal-window-wide');
+            windowEl?.classList.remove('action-modal-window-wide', 'action-modal-message');
             removeWorkspaceTask(taskId);
             modal.style.display = 'none';
             resolve(value);
@@ -5184,11 +5358,11 @@ function showChildActionModal(title, bodyHtml, confirmText = 'OK', collectFn = n
 }
 
 async function appAlert(message, title = 'PharmAtlas') {
-    await showActionModal(title, `<div style="font-size:11px; padding:4px 0;">${escapeHtml(message)}</div>`, 'OK');
+    await showActionModal(title, `<div class="action-message-text">${escapeHtml(message)}</div>`, 'OK', null, { messageType: 'alert' });
 }
 
 async function appConfirm(message, title = 'Confirm') {
-    const result = await showActionModal(title, `<div style="font-size:11px; padding:4px 0;">${escapeHtml(message)}</div>`, 'OK');
+    const result = await showActionModal(title, `<div class="action-message-text">${escapeHtml(message)}</div>`, 'OK', null, { messageType: 'confirm' });
     return result !== null;
 }
 
@@ -5747,7 +5921,7 @@ async function requestPastDoseDocumentation(schedule, title, preferred = {}) {
             Document a dose that occurred during the original therapy window. This does not restart or reactivate the medication.
         </div>
         <div class="field-row">
-            <label>${isPrn ? 'Past PRN date' : 'Scheduled date'}:
+            <label>${isPrn ? 'Past as-needed dose date' : 'Scheduled date'}:
                 <input name="pastDoseDate" type="date" min="${escapeHtml(range.start)}" max="${escapeHtml(range.end)}" value="${escapeHtml(defaultDate || range.end)}" ${isPrn ? '' : `onchange="updatePastDoseTimeOptions('${escapeHtml(schedule.id)}')"`}>
             </label>
             ${isPrn
@@ -5787,7 +5961,7 @@ async function requestPastDoseDocumentation(schedule, title, preferred = {}) {
     }
     if (isPrn) {
         if (!result.actualTime) {
-            await appAlert('Time is required for a past PRN dose.');
+            await appAlert('Enter the time the as-needed dose was taken.');
             return null;
         }
         result.actualDate = pastDate;
@@ -5877,7 +6051,7 @@ async function chooseAdministrationPatternAdjustment(schedule, actual) {
             </button>
             <button type="button" class="retime-choice-button timing-choice-button future" data-scope="future" onclick="selectTimingImpactScope('future')">
                 <strong>Adjust future times</strong>
-                <span>Shift future ${escapeHtml(freq === 'QXH' ? 'qXh interval times' : 'scheduled days')} from this documentation.</span>
+                <span>Shift future ${escapeHtml(freq === 'QXH' ? 'interval-based dose times' : 'scheduled days')} from this documentation.</span>
             </button>
         </div>
         <div class="form-help" style="margin-top:8px;">Use future adjustment only when the medication timing truly shifted going forward.</div>
@@ -5901,6 +6075,18 @@ function formatActualTimestamp(actual) {
 
 function memberDisplayName(member) {
     return member ? `${member.lastName}, ${member.firstName}` : 'Unknown member';
+}
+
+function memberLabelName(member) {
+    if (!member) return 'Unknown member';
+    const nickname = String(member.nickname || '').trim();
+    if (member.useNicknameOnLabels && nickname) return nickname;
+    return [member.firstName, member.lastName].filter(Boolean).join(' ').trim() || memberDisplayName(member);
+}
+
+function prepackQueueLabelMemberName(queue) {
+    const member = db.family.find(item => item.id === queue?.memberId);
+    return member ? memberLabelName(member) : (queue?.labelMemberName || queue?.memberName || '');
 }
 
 function memberOptionsHtml(selected = '') {
@@ -6195,7 +6381,7 @@ function defaultCurrentMedicationListForMember(memberId) {
                 indication: schedule.indication || '',
                 prescriberId: schedule.prescriberId || med.prescriberId || '',
                 pharmacyId: schedule.pharmacyId || med.pharmacyId || '',
-                frequency: `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'PRN'}`.trim()
+                frequency: `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'as needed'}`.trim()
             });
         });
     return [...byMed.values()];
@@ -6338,12 +6524,12 @@ function renderMemberContextRail(memberId = currentEditingMemberId) {
             ${memberTaskIconHtml(member)}
             <div>
                 <strong>${escapeHtml(memberDisplayName(member))}</strong>
-                <small>${escapeHtml(member.dob ? `DOB ${member.dob}` : 'DOB not entered')}${member.bmi ? ` | BMI ${escapeHtml(member.bmi)}` : ''}</small>
+                <small>${escapeHtml(member.dob ? `Date of birth ${member.dob}` : 'Date of birth not entered')}${member.bmi ? ` | Body mass index ${escapeHtml(member.bmi)}` : ''}</small>
             </div>
         </div>
         <div class="rail-metric-grid compact">
             <button type="button" class="rail-metric ok" onclick="switchMemberProfileTab('orders')"><span>Active</span><strong>${activeSchedules.length}</strong></button>
-            <button type="button" class="rail-metric watch" onclick="switchMemberProfileTab('orders')"><span>PRN</span><strong>${prnCount}</strong></button>
+            <button type="button" class="rail-metric watch" onclick="switchMemberProfileTab('orders')"><span>As needed</span><strong>${prnCount}</strong></button>
             <button type="button" class="rail-metric danger" onclick="switchMemberProfileTab('orders')"><span>Held</span><strong>${heldSchedules.length}</strong></button>
             <button type="button" class="rail-metric exception" onclick="switchMemberProfileTab('diary')"><span>Notes</span><strong>${notes.length}</strong></button>
         </div>
@@ -6780,7 +6966,7 @@ function manualCurrentMedsDiscontinuedRowHtml(item = {}) {
         <label>Stopped by<input name="manualDiscontinuedBy" type="text" list="current-discontinued-provider-options" placeholder="Choose provider or type name" value="${escapeHtml(item.discontinuedBy || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
         <label>Stop date (optional)<input name="manualDiscontinuedDate" type="date" value="${escapeHtml(item.discontinuedDate || '')}" onchange="renderCurrentMedsBuilderPreview()"></label>
         <label>Pharmacy<input name="manualDiscontinuedPharmacyName" type="text" placeholder="Optional pharmacy" value="${escapeHtml(item.pharmacyName || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
-        <label>Frequency<input name="manualDiscontinuedFrequency" type="text" placeholder="e.g. daily, PRN" value="${escapeHtml(item.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
+        <label>Frequency<input name="manualDiscontinuedFrequency" type="text" placeholder="e.g. daily, as needed" value="${escapeHtml(item.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
         <label>Directions / comments<input name="manualDiscontinuedDirections" type="text" placeholder="Reason, directions, or comment" value="${escapeHtml(item.directions || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
         <button type="button" class="inventory-builder-remove" onclick="removeManualCurrentMedsDiscontinuedRow('${escapeHtml(rowId)}')">X</button>
     </div>`;
@@ -6832,7 +7018,7 @@ window.openMemberCurrentMedsBuilder = async function() {
                     <label>Used For<input name="currentIndication" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. allergies, migraine" value="${escapeHtml(saved.indication || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
                     <label>Prescriber<input name="currentPrescriberName" data-med-id="${escapeHtml(med.id)}" type="text" list="current-discontinued-provider-options" placeholder="Choose provider or type name" value="${escapeHtml(savedPrescriberName)}" oninput="renderCurrentMedsBuilderPreview()"></label>
                     <label>Pharmacy<select name="currentPharmacyId" data-med-id="${escapeHtml(med.id)}" onchange="renderCurrentMedsBuilderPreview()">${memberPharmacyOptions(saved.pharmacyId || med.pharmacyId || '')}</select></label>
-                    <label>Frequency<input name="currentFrequency" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. daily, PRN, weekly" value="${escapeHtml(saved.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
+                    <label>Frequency<input name="currentFrequency" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. daily, as needed, weekly" value="${escapeHtml(saved.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
                     <label class="current-meds-directions-field">Directions / comments<input name="currentDirections" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. Take 1 tablet twice daily" value="${escapeHtml(saved.directions || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
                 </div>
             </div>`;
@@ -6859,7 +7045,7 @@ window.openMemberCurrentMedsBuilder = async function() {
                     <label>Stopped by<input name="currentDiscontinuedBy" data-med-id="${escapeHtml(med.id)}" type="text" list="current-discontinued-provider-options" placeholder="Choose provider or type name" value="${escapeHtml(savedStoppedBy)}" oninput="renderCurrentMedsBuilderPreview()"></label>
                     <label>Stop date (optional)<input name="currentDiscontinuedDate" data-med-id="${escapeHtml(med.id)}" type="date" value="${escapeHtml(saved.discontinuedDate || '')}" onchange="renderCurrentMedsBuilderPreview()"></label>
                     <label>Pharmacy<select name="currentDiscontinuedPharmacyId" data-med-id="${escapeHtml(med.id)}" onchange="renderCurrentMedsBuilderPreview()">${memberPharmacyOptions(saved.pharmacyId || med.pharmacyId || '')}</select></label>
-                    <label>Frequency<input name="currentDiscontinuedFrequency" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. daily, PRN" value="${escapeHtml(saved.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
+                    <label>Frequency<input name="currentDiscontinuedFrequency" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="e.g. daily, as needed" value="${escapeHtml(saved.frequency || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
                     <label class="current-meds-discontinued-directions-field">Directions / comments<input name="currentDiscontinuedDirections" data-med-id="${escapeHtml(med.id)}" type="text" placeholder="Reason, directions, or comment" value="${escapeHtml(saved.directions || '')}" oninput="renderCurrentMedsBuilderPreview()"></label>
                 </div>
             </div>`;
@@ -7249,7 +7435,7 @@ function progressNoteLinkedContext(note = {}) {
     if (link.type === 'medication') {
         const schedule = db.schedules.find(item => item.id === link.id);
         const med = schedule ? db.inventory.find(item => item.id === schedule.medId) : null;
-        return med ? `${med.name} ${formatMedStrength(med)} | ${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'PRN'}`.trim() : 'Medication link unavailable';
+        return med ? `${med.name} ${formatMedStrength(med)} | ${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'as needed'}`.trim() : 'Medication link unavailable';
     }
     if (link.type === 'administration') {
         const entry = db.history.find(item => item.id === link.id);
@@ -7318,7 +7504,7 @@ function progressNoteLinkOptions(type, selected = '') {
             });
         return '<option value="">Select medication</option>' + schedules.map(schedule => {
             const med = db.inventory.find(item => item.id === schedule.medId);
-            const text = med ? `${med.name} ${formatMedStrength(med)} (${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'PRN'})` : 'Medication';
+            const text = med ? `${med.name} ${formatMedStrength(med)} (${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'as needed'})` : 'Medication';
             return `<option value="${escapeHtml(schedule.id)}" ${schedule.id === selected ? 'selected' : ''}>${escapeHtml(text)}</option>`;
         }).join('');
     }
@@ -8412,7 +8598,7 @@ async function openMemberMonitoringEditor(profile = null) {
         </div>
         <div class="field-row" style="margin-top:6px;">
             <label>Lab / level:</label>
-            <input name="labName" type="text" style="width:130px;" placeholder="e.g. INR" value="${escapeHtml(profile?.labName || '')}">
+            <input name="labName" type="text" style="width:130px;" placeholder="e.g. blood clotting test" value="${escapeHtml(profile?.labName || '')}">
             <label>Unit:</label>
             <input name="unit" type="text" style="width:90px;" placeholder="e.g. ng/mL" value="${escapeHtml(profile?.unit || '')}">
         </div>
@@ -9055,6 +9241,153 @@ function followedByWouldCreateCycle(sourceId, targetId, candidates = null) {
     return false;
 }
 
+function edgeScheduledDose(schedule, edge) {
+    const first = schedule.startDate;
+    const last = normalizedScheduleEndDate(schedule);
+    if (!first || schedule.freq === 'PRN' || (edge === 'last' && last === 'Ongoing')) return null;
+    let date = edge === 'last' ? last : first;
+    const direction = edge === 'last' ? -1 : 1;
+    for (let offset = 0; date && offset <= 370 && date >= first && (last === 'Ongoing' || date <= last); offset++) {
+        const timed = getScheduleInstancesForDate(schedule, date).filter(dose => timeToMinutes(dose.time) !== null);
+        const dose = edge === 'last' ? timed.at(-1) : timed[0];
+        if (dose) return dateTimeFromParts(dose.date, dose.time);
+        date = addDaysKey(date, direction);
+    }
+    return null;
+}
+
+function followedByTimingPlan(schedules, changedIds, now = new Date()) {
+    const byId = new Map(schedules.map(schedule => [schedule.id, schedule]));
+    const changed = new Set(changedIds);
+    const outgoing = new Map();
+    const incoming = new Map();
+    const name = schedule => db.inventory.find(med => med.id === schedule.medId)?.name || 'Medication';
+    for (const source of schedules) {
+        if (source.status === 'discontinued') continue;
+        for (const rule of scheduleLinkRules(source)) {
+            if (rule.mode !== 'followed-by' || rule.direction !== 'before' || !rule.followDelayMinutes) continue;
+            const target = rule.targetId ? byId.get(rule.targetId) : schedules.find(candidate => scheduleRuleTargets(rule, candidate, source));
+            if (!target || target.memberId !== source.memberId || target.status === 'discontinued') continue;
+            const link = { source: source.id, target: target.id, delay: rule.followDelayMinutes };
+            if (!outgoing.has(source.id)) outgoing.set(source.id, new Map());
+            if (!incoming.has(target.id)) incoming.set(target.id, new Map());
+            outgoing.get(source.id).set(target.id, link);
+            incoming.get(target.id).set(source.id, link);
+        }
+    }
+    const affected = new Set();
+    const queue = [...changed, ...[...changed].flatMap(id => [...(incoming.get(id)?.keys() || [])])];
+    for (const id of queue) {
+        if (affected.has(id)) continue;
+        affected.add(id);
+        queue.push(...(outgoing.get(id)?.keys() || []));
+    }
+    const plan = new Map();
+    const checked = new Set();
+    const visiting = new Set();
+    const visit = id => {
+        if (checked.has(id)) return '';
+        if (visiting.has(id)) return 'Followed by links cannot form a circular sequence.';
+        visiting.add(id);
+        const predecessors = [...(incoming.get(id)?.values() || [])];
+        if (predecessors.length > 1) return 'A medication can follow only one predecessor.';
+        const link = predecessors[0];
+        if (link && (affected.has(link.source) || changed.has(id))) {
+            const error = visit(link.source);
+            if (error) return error;
+            const source = plan.get(link.source)?.after || byId.get(link.source);
+            const target = byId.get(id);
+            const finalDose = edgeScheduledDose(source, 'last');
+            const firstDose = edgeScheduledDose(target, 'first');
+            if (!finalDose) return `Give ${name(source)} a final scheduled dose before using Followed by.`;
+            if (!firstDose) return `Give ${name(target)} a scheduled start time before using Followed by.`;
+            const next = new Date(finalDose.getTime() + link.delay * 60000);
+            if (Number.isNaN(next.getTime())) return 'Choose a shorter Followed by interval.';
+            if (next.getTime() !== firstDose.getTime()) {
+                const original = db.schedules.find(schedule => schedule.id === id);
+                const originalFirst = original && edgeScheduledDose(original, 'first');
+                const prepared = recognizedPrepackQueues().some(queue =>
+                    queue.days?.some(day => day.items?.some(item => item.scheduleId === id && isPreparedPrepackItem(item))));
+                if (next <= now || isScheduleArchived(target) || (originalFirst && originalFirst <= now) ||
+                    db.history.some(entry => entry.scheduleId === id) || prepared) {
+                    return `${name(target)} cannot be moved automatically because the new start is in the past or its schedule has already started, been documented, or been prepacked. Review its schedule before linking.`;
+                }
+                const freq = scheduleTimingFrequency(target);
+                if (['CUSTOM', 'QXW', 'XPW'].includes(freq) || target.includedDates?.length ||
+                    normalizedScheduleInstanceOverrides(target).length || normalizedFutureDoseShifts(target).length ||
+                    linkedTogetherSchedules(target, schedules).length) {
+                    return `${name(target)} has a custom or retimed schedule. Set its first dose to ${dateTimeParts(next).date} ${dateTimeParts(next).time}, then link it.`;
+                }
+                const firstParts = dateTimeParts(firstDose);
+                const nextParts = dateTimeParts(next);
+                const offset = timeToMinutes(nextParts.time) - timeToMinutes(firstParts.time);
+                const moveTimes = times => (times || []).map(time => timeToMinutes(time) + offset);
+                const shifted = moveTimes(getScheduleTimes(target));
+                const firstDay = moveTimes(target.firstDayTimes);
+                if (freq !== 'QXH' && [...shifted, ...firstDay].some(minutes => minutes < 0 || minutes >= 1440)) {
+                    return `Automatically moving ${name(target)} would split its daily doses across midnight. Review its times before linking.`;
+                }
+                const dayOffset = daysBetween(nextParts.date, firstParts.date);
+                const end = normalizedScheduleEndDate(target);
+                const after = {
+                    ...target,
+                    startDate: nextParts.date,
+                    endDate: end === 'Ongoing' ? end : addDaysKey(end, dayOffset),
+                    startTime: nextParts.time,
+                    times: freq === 'QXH' ? generateIntervalTimes(nextParts.time, target.intervalHours) : shifted.map(minutesToTime),
+                    firstDayTimes: firstDay.length ? firstDay.map(minutesToTime) : undefined,
+                    includeTodayTime: '',
+                    qodStart: freq === 'QOD' ? nextParts.date : '',
+                    monthlyAnchor: freq === 'Monthly' ? nextParts.date : '',
+                    rollingAnchorDate: '',
+                    rollingAnchorTime: ''
+                };
+                if (freq === 'ONCE') after.endDate = after.startDate;
+                if (target.durationMode === 'doses') {
+                    const error = applyScheduleCourse(after, 'doses', target.durationCount);
+                    if (error) return `${name(target)}: ${error}`;
+                }
+                plan.set(id, { before: target, after, name: name(target), next: nextParts });
+            }
+        }
+        visiting.delete(id);
+        checked.add(id);
+        return '';
+    };
+    for (const id of affected) {
+        const error = visit(id);
+        if (error) return { error };
+    }
+    return { changes: [...plan.values()] };
+}
+
+async function confirmFollowedByTimingPlan(plan) {
+    if (plan.error) {
+        await appAlert(plan.error, 'Followed by timing');
+        return false;
+    }
+    if (!plan.changes.length) return true;
+    const lines = plan.changes.map(({ name, next }) => `${name}: ${next.date} at ${next.time}`);
+    return appConfirm(`Adjust the start of the following medication(s) to match the link?\n\n${lines.join('\n')}`, 'Confirm linked times');
+}
+
+function applyFollowedByTimingChange(schedule, change) {
+    const fields = ['startDate', 'endDate', 'startTime', 'times', 'firstDayTimes', 'includeTodayTime',
+        'qodStart', 'monthlyAnchor', 'rollingAnchorDate', 'rollingAnchorTime', 'durationEndTime'];
+    fields.forEach(key => { schedule[key] = change.after[key]; });
+}
+
+async function alignRegimenSequence(schedules, set) {
+    const plan = followedByTimingPlan(schedules, schedules.map(schedule => schedule.id));
+    if (!plan.error && plan.changes.some(({ after }) => after.startDate < set.startDate ||
+        (set.endDate && set.endDate !== 'Ongoing' && (after.endDate === 'Ongoing' || after.endDate > set.endDate)))) {
+        plan.error = 'A Followed by adjustment extends outside the regimen dates. Give each medication its own therapy dates or extend the regimen.';
+    }
+    if (!await confirmFollowedByTimingPlan(plan)) return false;
+    plan.changes.forEach(change => applyFollowedByTimingChange(change.before, change));
+    return true;
+}
+
 function directScheduleLinkModeBetween(a, b) {
     const pairRule = scheduleLinkRules(a).find(rule => scheduleRuleTargets(rule, b, a))
         || scheduleLinkRules(b).find(rule => scheduleRuleTargets(rule, a, b));
@@ -9078,6 +9411,7 @@ function scheduleTimingSignature(schedule) {
     return JSON.stringify({
         startDate: schedule.startDate || '',
         endDate: normalizedScheduleEndDate(schedule),
+        durationEndTime: schedule.durationEndTime || '',
         freq: timingFreq || schedule.freq || '',
         prnScheduleFreq: schedule.prnScheduleFreq || '',
         times: getScheduleTimes(schedule).slice().sort(),
@@ -9099,7 +9433,7 @@ function schedulesHaveAlignedTiming(a, b) {
 }
 
 function timingMismatchLabel(schedule) {
-    return `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'PRN'} | ${schedule.startDate || 'No start'} - ${normalizedScheduleEndDate(schedule)}`;
+    return `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'as needed'} | ${schedule.startDate || 'No start'} - ${normalizedScheduleEndDate(schedule)}`;
 }
 
 function scheduleLinkChoices(memberId, excludeId = '') {
@@ -9167,7 +9501,7 @@ function linkRelationshipOptionsHtml(selectedMode = '') {
     const modes = [
         ['together', 'And', 'Both medications are due and move together.'],
         ['choose-one', 'Or', 'Only one linked alternative is documented.'],
-        ['followed-by', 'Followed by', 'The selected medication follows this medication after a defined interval.']
+        ['followed-by', 'Followed by', 'Start the next medication after this medication’s final scheduled dose.']
     ];
     return modes.map(([value, label, detail]) => `<label class="link-type-choice ${selectedMode === value ? 'selected' : ''}">
         <input name="linkMode" type="radio" value="${value}" ${selectedMode === value ? 'checked' : ''} onchange="updateLinkOrderDialog()">
@@ -9188,7 +9522,7 @@ function linkOrderDialogHtml(choices, selectedValues, options = {}) {
         <div data-follow-delay class="link-follow-delay" style="${selectedMode === 'followed-by' ? '' : 'display:none;'}">
             <strong>Follow interval</strong>
             <label>Selected medication starts <input name="followDelayAmount" type="number" min="1" step="1" value="${escapeHtml(delayAmount)}">
-                <select name="followDelayUnit"><option value="minutes" ${delayUnit === 'minutes' ? 'selected' : ''}>minutes</option><option value="hours" ${delayUnit === 'hours' ? 'selected' : ''}>hours</option><option value="days" ${delayUnit === 'days' ? 'selected' : ''}>days</option></select> after this medication</label>
+                <select name="followDelayUnit"><option value="minutes" ${delayUnit === 'minutes' ? 'selected' : ''}>minutes</option><option value="hours" ${delayUnit === 'hours' ? 'selected' : ''}>hours</option><option value="days" ${delayUnit === 'days' ? 'selected' : ''}>days</option></select> after the final dose</label>
         </div>
         <fieldset><legend>Select existing medication</legend>
             <div class="link-order-search-row"><input name="linkSearch" type="search" placeholder="Search medication, strength, frequency, or time" oninput="filterLinkOrderChoices(this.value)"><button type="button" onclick="filterLinkOrderChoices(this.previousElementSibling.value)">Search</button><button type="button" onclick="clearLinkOrderSelection()">Clear</button></div>
@@ -9222,10 +9556,11 @@ function collectLinkOrderDialog(body) {
     if (!mode) return showError('Choose And, Or, or Followed by.');
     if (!linkIds.length) return showError('Select at least one order to link.');
     if (mode === 'followed-by' && linkIds.length !== 1) return showError('Followed by links require exactly one next medication.');
-    const amount = parseInt(body.querySelector('[name="followDelayAmount"]')?.value, 10);
+    const amount = Number(body.querySelector('[name="followDelayAmount"]')?.value);
     const unit = body.querySelector('[name="followDelayUnit"]')?.value || 'minutes';
     if (mode === 'followed-by' && (!Number.isInteger(amount) || amount < 1)) return showError('Enter how long after this medication the selected medication should follow.');
     const multiplier = unit === 'days' ? 1440 : (unit === 'hours' ? 60 : 1);
+    if (mode === 'followed-by' && amount * multiplier > 365 * 1440) return showError('Choose a follow interval of 365 days or less.');
     return { linkIds, linkMode: mode, followDelayMinutes: mode === 'followed-by' ? amount * multiplier : 0 };
 }
 
@@ -9277,21 +9612,20 @@ window.updateLinkOrderDialog = function() {
 
 window.updateLinkPickerRow = function(input) {
     input?.closest('.link-picker-item')?.classList.toggle('checked', !!input.checked);
+    const dialog = input?.closest('.link-orders-dialog');
+    if (input?.checked && dialog?.querySelector('input[name="linkMode"]:checked')?.value === 'followed-by') {
+        dialog.querySelectorAll('input[name="linkIds"]:checked').forEach(other => {
+            if (other === input) return;
+            other.checked = false;
+            other.closest('.link-picker-item')?.classList.remove('checked');
+        });
+    }
 };
 
 window.toggleLinkPickerCheckbox = function(inputId) {
     const input = document.getElementById(inputId);
     if (!input) return;
     input.checked = !input.checked;
-    const body = input.closest('.link-orders-dialog');
-    const followedBy = body?.querySelector('input[name="linkMode"]:checked')?.value === 'followed-by';
-    if (input.checked && followedBy) {
-        body.querySelectorAll('input[name="linkIds"]:checked').forEach(other => {
-            if (other === input) return;
-            other.checked = false;
-            updateLinkPickerRow(other);
-        });
-    }
     updateLinkPickerRow(input);
 };
 
@@ -9453,6 +9787,10 @@ function applyLinkedScheduleTiming(source, target) {
     const timingFields = [
         'startDate',
         'endDate',
+        'durationMode',
+        'durationCount',
+        'durationEndTime',
+        'firstDayTimes',
         'freq',
         'prnScheduleFreq',
         'times',
@@ -9624,7 +9962,7 @@ function normalizeAdminOrderSetSelection(inputs, changedSchedule = null, changed
     }
 
     inputs.forEach(input => {
-        input.checked = selectedIds.has(input.value);
+        input.checked = !input.disabled && selectedIds.has(input.value);
     });
 }
 
@@ -9634,6 +9972,7 @@ window.adminOrderSetSubmitAll = function() {
     const inputs = Array.from(modal.querySelectorAll('.admin-os-med'));
     inputs.forEach(input => { input.checked = false; });
     inputs.forEach(input => {
+        if (input.disabled) return;
         const schedule = activeAdminOrderSetSchedules.find(item => item.id === input.value);
         if (!schedule) return;
         const hasSelectedChooseOneConflict = activeAdminOrderSetSchedules.some(other => {
@@ -9835,6 +10174,7 @@ function ensureMobileRegimenStepper() {
     }
 
     grid.querySelector('.regimen-header-strip')?.setAttribute('data-mobile-regimen-step', 'setup');
+    grid.querySelector('#order-set-med-nav')?.setAttribute('data-mobile-regimen-step', 'medications');
     grid.querySelector('#order-set-med-list')?.setAttribute('data-mobile-regimen-step', 'medications');
     grid.querySelector('.regimen-add-row')?.setAttribute('data-mobile-regimen-step', 'medications');
     grid.querySelector('.regimen-builder-side')?.setAttribute('data-mobile-regimen-step', 'medications');
@@ -10122,7 +10462,7 @@ function renderMemberPrnMedicationOrders(memberId) {
     if (!container) return;
     const schedules = db.schedules.filter(schedule => schedule.memberId === memberId && schedule.freq === 'PRN' && !isScheduleArchived(schedule) && !isSchedulePendingProfileDiscontinue(schedule));
     if (schedules.length === 0) {
-        container.innerHTML = '<div style="font-size:11px; padding:5px;">No PRN medications.</div>';
+        container.innerHTML = '<div style="font-size:11px; padding:5px;">No as-needed medications.</div>';
         return;
     }
     const candidates = db.schedules.filter(schedule => schedule.memberId === memberId && !isScheduleArchived(schedule) && !isSchedulePendingProfileDiscontinue(schedule));
@@ -10142,10 +10482,10 @@ function renderMemberPrnMedicationOrders(memberId) {
             ${linkedDetailsHtml(schedule, candidates)}
             <div class="member-med-timeline" data-schedule-id="${escapeHtml(schedule.id)}"></div>
             <div class="member-med-actions">
-                <button onclick="event.stopPropagation(); administerDose('${escapeHtml(schedule.medId)}','${escapeHtml(schedule.id)}')">Administer</button>
+                <button ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); administerDose('${escapeHtml(schedule.medId)}','${escapeHtml(schedule.id)}')">${held ? 'On Hold' : 'Administer'}</button>
                 ${set ? `<button onclick="event.stopPropagation(); editOrderSet('${escapeHtml(set.id)}')">Edit Regimen</button>` : `<button onclick="event.stopPropagation(); openOrderModifier('${escapeHtml(schedule.id)}')">Modify</button>`}
                 <button onclick="event.stopPropagation(); printSingleLabel('${escapeHtml(schedule.id)}')">Label</button>
-                <button onclick="event.stopPropagation(); documentPastDose('${escapeHtml(schedule.id)}')">Past Dose</button>
+                <button ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); documentPastDose('${escapeHtml(schedule.id)}')">Past Dose</button>
                 <button onclick="event.stopPropagation(); viewMedicationOrderAudit('${escapeHtml(schedule.id)}')">Audit</button>
                 <button class="hold-med-button" onclick="event.stopPropagation(); toggleMedicationHold('${escapeHtml(schedule.id)}')">&#10074;&#10074; ${held ? 'Remove Hold' : 'Hold'}</button>
                 <button class="waste-med-button" onclick="event.stopPropagation(); wasteScheduledMedicationDose('${escapeHtml(schedule.id)}')">Waste</button>
@@ -10362,14 +10702,22 @@ function collectMemberFormData() {
     const allergies = normalizeMemberAllergies({ allergies: getHiddenJson('m-allergies-data') });
     const firstName = document.getElementById('m-first').value.trim();
     const lastName = document.getElementById('m-last').value.trim();
+    const nickname = document.getElementById('m-nickname')?.value.trim() || '';
+    const useNicknameOnLabels = document.getElementById('m-use-nickname-labels')?.checked === true;
     if (!firstName || !lastName) {
         void appAlert('First and last name are required.', 'Member Profile Needs Review');
+        return null;
+    }
+    if (useNicknameOnLabels && !nickname) {
+        void appAlert('Enter a nickname or turn off Use nickname on labels.', 'Label Name Needs Review');
         return null;
     }
     return {
         firstName,
         middleName: document.getElementById('m-middle').value,
         lastName,
+        nickname,
+        useNicknameOnLabels,
         sex: document.getElementById('m-sex').value,
         age: document.getElementById('m-age').value,
         dob: document.getElementById('m-dob').value,
@@ -10480,7 +10828,7 @@ window.openMemberModal = async function(id = null, initialTab = null) {
     };
 
     // 1. Clear all fields safely
-    const fields = ['m-first', 'm-middle', 'm-last', 'm-age', 'm-dob', 'm-height', 'm-current-weight', 'm-bmi', 'm-ibw', 'm-adjusted-weight', 'm-bsa', 'm-addr', 'm-phone', 'm-email', 'm-care-notes', 'member-lab-title', 'member-lab-notes', 'm-progress-note-title', 'm-care-reminder-note', 'm-care-reminder-edit-id'];
+    const fields = ['m-first', 'm-middle', 'm-last', 'm-nickname', 'm-age', 'm-dob', 'm-height', 'm-current-weight', 'm-bmi', 'm-ibw', 'm-adjusted-weight', 'm-bsa', 'm-addr', 'm-phone', 'm-email', 'm-care-notes', 'member-lab-title', 'member-lab-notes', 'm-progress-note-title', 'm-care-reminder-note', 'm-care-reminder-edit-id'];
     fields.forEach(f => safeSet(f, ''));
     safeSet('m-height-unit', 'in');
     safeSet('m-current-weight-unit', 'lb');
@@ -10510,8 +10858,10 @@ window.openMemberModal = async function(id = null, initialTab = null) {
     if (reportPrivate) reportPrivate.checked = false;
     const notifyEnabled = document.getElementById('m-notify-enabled');
     const emailReminders = document.getElementById('m-email-reminders');
+    const useNicknameLabels = document.getElementById('m-use-nickname-labels');
     if (notifyEnabled) notifyEnabled.checked = true;
     if (emailReminders) emailReminders.checked = false;
+    if (useNicknameLabels) useNicknameLabels.checked = false;
     renderMemberCareLists();
     renderMemberMonitoringProfiles(null);
     renderMemberCareReminders(null);
@@ -10540,6 +10890,8 @@ window.openMemberModal = async function(id = null, initialTab = null) {
             safeSet('m-first', m.firstName);
             safeSet('m-middle', m.middleName);
             safeSet('m-last', m.lastName);
+            safeSet('m-nickname', m.nickname || '');
+            if (useNicknameLabels) useNicknameLabels.checked = m.useNicknameOnLabels === true;
             safeSet('m-sex', m.sex || 'Male');
             safeSet('m-age', m.age);
             safeSet('m-dob', m.dob);
@@ -10683,7 +11035,7 @@ window.openMemberModal = async function(id = null, initialTab = null) {
                         <div class="member-med-card-meta">
                             <span><b>Dose:</b> ${med ? escapeHtml(formatPrescribedDose(med, schedule.doseQty)) : 'Unknown'}</span>
                             <span><b>Qty:</b> ${escapeHtml(formatQtyForSchedule(schedule, med || {}))}</span>
-                            <span class="member-med-frequency"><b>Schedule:</b> ${escapeHtml(formatFrequency(schedule))} ${escapeHtml(getScheduleTimes(schedule).join(', ') || 'PRN')}${escapeHtml(prnLimitText(schedule))}${escapeHtml(scheduleExceptionText(schedule))}</span>
+                            <span class="member-med-frequency"><b>Schedule:</b> ${escapeHtml(formatFrequency(schedule))} ${escapeHtml(getScheduleTimes(schedule).join(', '))}${escapeHtml(prnLimitText(schedule))}${escapeHtml(scheduleExceptionText(schedule))}</span>
                         </div>
                         ${linkedDetailsHtml(schedule, setSchedules)}
                         <div class="member-med-timeline" data-schedule-id="${schedule.id}"></div>
@@ -10691,7 +11043,7 @@ window.openMemberModal = async function(id = null, initialTab = null) {
                             <button onclick="event.stopPropagation(); printSingleLabel('${schedule.id}')">Individual Labels</button>
                             <button onclick="event.stopPropagation(); viewMedicationOrderAudit('${schedule.id}')">Audit</button>
                             <button onclick="event.stopPropagation(); openOrderModifier('${schedule.id}')">Modify</button>
-                            <button onclick="event.stopPropagation(); documentPastDose('${schedule.id}')">Past Dose</button>
+                            <button ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); documentPastDose('${schedule.id}')">Past Dose</button>
                             <button class="hold-med-button" onclick="event.stopPropagation(); toggleMedicationHold('${schedule.id}')">&#10074;&#10074; ${held ? 'Remove Hold' : 'Hold'}</button>
                             <button class="waste-med-button" onclick="event.stopPropagation(); wasteScheduledMedicationDose('${schedule.id}')">Waste</button>
                             <button class="reorder-med-button" onclick="event.stopPropagation(); reorderMedicationSchedule('${schedule.id}')">&#8635; Schedule Again</button>
@@ -10712,7 +11064,7 @@ window.openMemberModal = async function(id = null, initialTab = null) {
                         <button onclick="event.stopPropagation(); emailRegimenReport('${set.id}')">Email</button>
                         <button onclick="event.stopPropagation(); printOrderSetLabel('${set.id}')">Regimen Label</button>
                         <button onclick="event.stopPropagation(); printOrderSetMedicationLabel('${set.id}')">Individual Labels</button>
-                        <button onclick="event.stopPropagation(); administerOrderSet('${set.id}')">Administer</button>
+                        <button ${regimenHold.allHeld ? 'disabled title="Remove the medication hold before documenting this regimen"' : ''} onclick="event.stopPropagation(); administerOrderSet('${set.id}')">${regimenHold.allHeld ? 'Regimen On Hold' : 'Administer'}</button>
                         <button class="hold-med-button" onclick="event.stopPropagation(); toggleOrderSetHold('${set.id}')">&#10074;&#10074; ${regimenHold.anyHeld ? 'Remove Regimen Hold' : 'Hold Regimen'}</button>
                         <button onclick="event.stopPropagation(); editOrderSet('${set.id}')">Edit Regimen</button>
                         <button onclick="event.stopPropagation(); deleteOrderSet('${set.id}')">Delete Regimen</button>
@@ -10734,15 +11086,15 @@ window.openMemberModal = async function(id = null, initialTab = null) {
                     <div class="member-med-card-meta">
                         <span><b>Dose:</b> ${med ? escapeHtml(formatPrescribedDose(med, s.doseQty)) : 'Unknown'}</span>
                         <span><b>Qty:</b> ${med ? escapeHtml(formatQtyForSchedule(s, med)) : escapeHtml(s.doseQty)}</span>
-                        <span class="member-med-frequency"><b>Schedule:</b> ${escapeHtml(formatFrequency(s))} ${escapeHtml(getScheduleTimes(s).join(', ') || 'PRN')}${escapeHtml(prnLimitText(s))}${escapeHtml(scheduleExceptionText(s))}</span>
+                        <span class="member-med-frequency"><b>Schedule:</b> ${escapeHtml(formatFrequency(s))} ${escapeHtml(getScheduleTimes(s).join(', '))}${escapeHtml(prnLimitText(s))}${escapeHtml(scheduleExceptionText(s))}</span>
                     </div>
                     ${linkedDetailsHtml(s, memberActiveCandidates)}
                     <div class="member-med-timeline" data-schedule-id="${s.id}"></div>
                     <div class="member-med-actions">
-                        <button onclick="event.stopPropagation(); administerDose('${s.medId}','${s.id}')">Administer</button>
+                        <button ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); administerDose('${s.medId}','${s.id}')">${held ? 'On Hold' : 'Administer'}</button>
                         <button onclick="event.stopPropagation(); openOrderModifier('${s.id}')">Modify</button>
                         <button onclick="event.stopPropagation(); printSingleLabel('${s.id}')">Label</button>
-                        <button onclick="event.stopPropagation(); documentPastDose('${s.id}')">Past Dose</button>
+                        <button ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); documentPastDose('${s.id}')">Past Dose</button>
                         <button onclick="event.stopPropagation(); viewMedicationOrderAudit('${s.id}')">Audit</button>
                         <button class="hold-med-button" onclick="event.stopPropagation(); toggleMedicationHold('${s.id}')">&#10074;&#10074; ${held ? 'Remove Hold' : 'Hold'}</button>
                         <button class="waste-med-button" onclick="event.stopPropagation(); wasteScheduledMedicationDose('${s.id}')">Waste</button>
@@ -10786,7 +11138,7 @@ window.openMemberModal = async function(id = null, initialTab = null) {
         const memberCalendar = document.getElementById('member-calendar-grid');
         if (memberCalendar) memberCalendar.innerHTML = '<div style="font-size:11px; padding:5px;">Save member before viewing their calendar.</div>';
         renderMemberCommandScanPanel();
-        if (prnMedsContainer) prnMedsContainer.innerHTML = '<div style="font-size:11px; padding:5px;">Save member before adding PRN medications.</div>';
+        if (prnMedsContainer) prnMedsContainer.innerHTML = '<div style="font-size:11px; padding:5px;">Save member before adding as-needed medications.</div>';
         renderMemberCareReminders(null);
         renderMemberOrderWorklist(null);
     }
@@ -10808,6 +11160,15 @@ window.openMemberModal = async function(id = null, initialTab = null) {
     }
 };
 
+
+window.updateModifiedLiquidDose = function() {
+    const schedule = db.schedules.find(item => item.id === document.getElementById('mod-sched-id').value);
+    const med = schedule && db.inventory.find(item => item.id === schedule.medId);
+    const spec = simpleLiquidDoseSpec(med);
+    if (!spec) return;
+    const volume = liquidVolumeForDose(med, document.getElementById('mod-liquid-dose').value);
+    document.getElementById('mod-dose-qty').value = Number.isFinite(volume) ? formatAmount(volume) : '';
+};
 
 window.openOrderModifier = function(scheduleId) {
     const sched = db.schedules.find(s => s.id === scheduleId);
@@ -10836,8 +11197,17 @@ window.openOrderModifier = function(scheduleId) {
     document.getElementById('mod-sched-id').value = scheduleId;
     document.getElementById('mod-title').innerText = `Modify Medication: ${med ? med.name : 'Unknown medication'}`;
     document.getElementById('mod-start').value = sched.startDate;
-    document.getElementById('mod-end').value = sched.endDate === "Ongoing" ? '' : sched.endDate;
+    setStaticMedicationDuration('mod', sched);
     document.getElementById('mod-dose-qty').value = sched.doseQty || '';
+    const liquidSpec = simpleLiquidDoseSpec(med);
+    const previousDose = liquidDoseForVolume(med, sched.doseQty);
+    const desired = document.getElementById('mod-liquid-dose');
+    desired.value = Number.isFinite(previousDose) ? formatAmount(previousDose) : '';
+    document.getElementById('mod-liquid-dose-row').style.display = liquidSpec ? 'flex' : 'none';
+    document.getElementById('mod-liquid-dose-row').hidden = !liquidSpec;
+    document.getElementById('mod-liquid-dose-unit').textContent = liquidSpec ? `(${liquidSpec.doseUnit})` : '';
+    document.getElementById('mod-dose-qty').readOnly = !!liquidSpec;
+    document.getElementById('mod-dose-qty-label').textContent = liquidSpec ? `Calculated volume (${liquidSpec.volumeUnit})` : 'Dose quantity';
     const modPrescriber = document.getElementById('mod-prescriber');
     if (modPrescriber) modPrescriber.innerHTML = prescriberOptionsHtml(sched.prescriberId || med?.prescriberId || '', sched.memberId, false);
     document.getElementById('mod-freq').value = sched.freq || 'QD';
@@ -10893,7 +11263,8 @@ window.openOrderModifier = function(scheduleId) {
 
 window.saveOrderModification = async function() {
     const id = document.getElementById('mod-sched-id').value;
-    const sched = db.schedules.find(s => s.id === id);
+    const savedSchedule = db.schedules.find(s => s.id === id);
+    const sched = cloneScheduleSnapshot(savedSchedule);
     if (sched) {
         const beforeModification = cloneScheduleSnapshot(sched);
         const previousStartDate = sched.startDate;
@@ -10908,19 +11279,25 @@ window.saveOrderModification = async function() {
         });
         const frequencyDetails = collectFrequencyDetails('mod');
         if (!frequencyDetails) return;
+        const quantityInput = document.getElementById('mod-dose-qty');
+        if (!Number.isFinite(quantityInput.valueAsNumber) || quantityInput.valueAsNumber <= 0) {
+            await appAlert(quantityInput.readOnly ? 'Enter a desired dose greater than zero.' : 'Enter a dose quantity greater than zero.');
+            return;
+        }
 
         const requestedStartDate = frequencyDetails.timingFreq === 'QOD'
             ? (document.getElementById('mod-qod-start-date')?.value || document.getElementById('mod-start').value)
             : document.getElementById('mod-start').value;
+        const duration = readMedicationDuration(document.getElementById('mod-duration'));
         const requestedEndDate = frequencyDetails.timingFreq === 'ONCE'
             ? requestedStartDate
-            : (document.getElementById('mod-end').value || 'Ongoing');
+            : (duration.mode === 'range' ? document.getElementById('mod-end').value || 'Ongoing' : 'Ongoing');
         if (!requestedStartDate || (requestedEndDate !== 'Ongoing' && requestedEndDate < requestedStartDate)) {
             await appAlert(!requestedStartDate ? 'Choose a start date.' : 'End date cannot be before start date.');
             return;
         }
         const today = localDateKey();
-        const shouldApplyQxhForward = frequencyDetails.timingFreq === 'QXH' &&
+        const shouldApplyQxhForward = duration.mode === 'range' && frequencyDetails.timingFreq === 'QXH' &&
             previousStartDate &&
             previousStartDate < today &&
             (!previousEndDate || previousEndDate === 'Ongoing' || previousEndDate >= today) &&
@@ -10998,7 +11375,6 @@ window.saveOrderModification = async function() {
                 await appAlert('Followed by requires one next medication, a valid follow interval, and a chain without circular links.');
                 return;
             }
-            removeScheduleLinkReferences(sched.id);
             sched.linkMode = validLinkModes.includes(linkMode) ? linkMode : '';
             sched.linkTargetIds = sched.linkMode ? linkTargetIds : [];
             sched.linkTargetId = sched.linkMode ? (linkTargetIds[0] || '') : '';
@@ -11007,11 +11383,38 @@ window.saveOrderModification = async function() {
             sched.linkGroup = sched.linkMode && targetChoice ? linkGroupFromTarget(targetChoice.id) : '';
         }
         sched.qodStart = frequencyDetails.timingFreq === 'QOD' ? (document.getElementById('mod-qod-start-date').value || sched.startDate) : "";
-        sched.isOneTime = frequencyDetails.timingFreq === 'ONCE' || (sched.startDate === sched.endDate && sched.endDate !== "Ongoing");
+        if (!schedulesHaveAlignedTiming(sched, beforeModification)) {
+            delete sched.firstDayTimes;
+            sched.includeTodayTime = '';
+        }
+        const courseError = applyScheduleCourse(sched, duration.mode, duration.count);
+        if (courseError) { await appAlert(courseError, 'Medication duration'); return; }
+        sched.isOneTime = frequencyDetails.timingFreq === 'ONCE';
         sched.status = '';
         sched.completedAt = '';
+        const sequenceCandidates = db.schedules.map(candidate => {
+            if (candidate.id === sched.id) return sched;
+            if (!linksEdited) return candidate;
+            return { ...candidate, linkRules: scheduleLinkRules(candidate).filter(rule => rule.targetId !== sched.id),
+                linkTargetIds: (candidate.linkTargetIds || []).filter(targetId => targetId !== sched.id),
+                linkTargetId: candidate.linkTargetId === sched.id ? '' : candidate.linkTargetId };
+        });
+        const sequence = followedByTimingPlan(sequenceCandidates, [sched.id]);
+        if (!await confirmFollowedByTimingPlan(sequence)) return;
+        if (linksEdited) removeScheduleLinkReferences(sched.id);
+        const ownTiming = sequence.changes.find(change => change.after.id === sched.id);
+        if (ownTiming) applyFollowedByTimingChange(sched, ownTiming);
+        Object.assign(savedSchedule, sched);
         const linkedModificationCandidates = db.schedules.filter(candidate => candidate.memberId === sched.memberId && !isScheduleArchived(candidate));
         const linkedSchedulesUpdated = [];
+        for (const change of sequence.changes) {
+            const target = db.schedules.find(candidate => candidate.id === change.after.id && candidate.id !== sched.id);
+            if (!target) continue;
+            const before = cloneScheduleSnapshot(target);
+            applyFollowedByTimingChange(target, change);
+            applyScheduleDraftToOrderSetItem({ ...target, modifySourceId: target.id }, target, before);
+            linkedSchedulesUpdated.push({ schedule: target, before });
+        }
         linkedTogetherSchedules(sched, linkedModificationCandidates).forEach(linkedSchedule => {
             const linkedBefore = cloneScheduleSnapshot(linkedSchedule);
             applyLinkedScheduleTiming(sched, linkedSchedule);
@@ -11021,7 +11424,7 @@ window.saveOrderModification = async function() {
         applyScheduleDraftToOrderSetItem({ ...sched, modifySourceId: sched.id }, sched, beforeModification);
         const med = db.inventory.find(item => item.id === sched.medId);
         const member = db.family.find(item => item.id === sched.memberId);
-        addAudit('Medication modified', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(sched)} ${getScheduleTimes(sched).join(', ') || 'PRN'}`, {
+        addAudit('Medication modified', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(sched)} ${getScheduleTimes(sched).join(', ') || 'as needed'}`, {
             scheduleId: sched.id,
             medId: sched.medId,
             memberId: sched.memberId
@@ -11030,7 +11433,7 @@ window.saveOrderModification = async function() {
         linkedSchedulesUpdated.forEach(entry => {
             createCareRemindersForSchedule(entry.schedule);
             const linkedMed = db.inventory.find(item => item.id === entry.schedule.medId);
-            addAudit('Linked medication timing modified', linkedMed?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | moved with ${med?.name || 'linked order'} | ${formatFrequency(entry.schedule)} ${getScheduleTimes(entry.schedule).join(', ') || 'PRN'}`, {
+            addAudit('Linked medication timing modified', linkedMed?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | moved with ${med?.name || 'linked order'} | ${formatFrequency(entry.schedule)} ${getScheduleTimes(entry.schedule).join(', ') || 'as needed'}`, {
                 scheduleId: entry.schedule.id,
                 medId: entry.schedule.medId,
                 memberId: entry.schedule.memberId,
@@ -11086,6 +11489,8 @@ window.closeMemberModal = () => {
 
 // --- INVENTORY ---
 window.addInventory = async function() {
+    const doseLimit = collectInventoryDoseLimit('med');
+    if (doseLimit.error) return void appAlert(doseLimit.error, 'Maximum Dose');
     const name = document.getElementById('med-name').value.trim();
     const strengthAmount = parseAmount(document.getElementById('med-strength').value, NaN);
     const selectedUnit = document.getElementById('med-units').value;
@@ -11170,6 +11575,7 @@ window.addInventory = async function() {
     const newMed = {
         id: Date.now().toString(),
         name,
+        maxDose24h: doseLimit.value,
         strength: finalStrength,
         units: finalUnits,
         displayStrength,
@@ -11198,6 +11604,7 @@ window.addInventory = async function() {
     db.inventory.push(newMed);
     addAudit('Inventory item added', newMed.name, `${formatAmount(qty)} ${inventoryUnit} on hand.`);
     document.getElementById('med-name').value = '';
+    document.getElementById('med-max-dose').value = '';
     document.getElementById('med-strength').value = '';
     document.getElementById('med-per-amount').value = '1';
     document.getElementById('med-per-unit').value = '';
@@ -11228,6 +11635,13 @@ window.addInventory = async function() {
 };
 
 async function recordManualInventoryDose(med, member, amountTaken, result, sourceValue = 'main') {
+    const dose = { actualDate: result.actualDate, actualTime: result.actualTime };
+    const at = dateTimeFromParts(dose.actualDate, dose.actualTime);
+    if (db.schedules.some(schedule => schedule.memberId === member.id && schedule.medId === med.id &&
+        !isScheduleArchived(schedule) && (medicationReminderIsHeld(schedule) || (at && medicationReminderIsHeld(schedule, at))))) {
+        return { ok: false, error: 'This medication is on hold. A dose cannot be documented while the hold is active.' };
+    }
+    if (!await confirmMedicationDoseLimit(med, member.id, dose, amountTaken)) return { ok: false, cancelled: true };
     const formulation = med.formulation || 'unit(s)';
     let stockSourceLabel = 'Main inventory';
     let stockSource = usesContainerTracking(med) ? 'container' : 'main';
@@ -11255,13 +11669,17 @@ async function recordManualInventoryDose(med, member, amountTaken, result, sourc
         memberName: memberDisplayName(member),
         medId: med.id,
         medName: med.name,
+        doseStatus: 'given',
+        administeredQuantity: amountTaken,
+        doseExposure: medicationDoseExposure(med, amountTaken),
+        maxDoseOverrideReason: dose.maxDoseOverrideReason || '',
         stockSource,
         inventorySource: sourceValue || 'main',
         kitId,
         kitItemId,
         kitExpiry,
         stockDelta: usesContainerTracking(med) ? 0 : amountTaken,
-        details: `Manual/supplemental ${isTopicalMedication(med) ? 'application' : 'dose'} - ${formatAmount(amountTaken)} ${med.administrationUnit || formulation}; Source: ${stockSourceLabel}${usesContainerTracking(med) ? `; ${inventoryUnitFor(med)} inventory unchanged until a container is marked finished` : ''}${result.adminNote ? ` | Note: ${result.adminNote}` : ''}`
+        details: `Manual/supplemental ${isTopicalMedication(med) ? 'application' : 'dose'} - ${formatAmount(amountTaken)} ${med.administrationUnit || formulation}; Source: ${stockSourceLabel}${usesContainerTracking(med) ? `; ${inventoryUnitFor(med)} inventory unchanged until a container is marked finished` : ''}${dose.maxDoseOverrideReason ? `; Maximum dose warning overridden: ${dose.maxDoseOverrideReason}` : ''}${result.adminNote ? ` | Note: ${result.adminNote}` : ''}`
     });
     addAudit('Manual dose documented', med.name, `${memberDisplayName(member)} | ${formatAmount(amountTaken)} ${med.administrationUnit || formulation}`);
     return { ok: true };
@@ -11303,6 +11721,7 @@ window.takeDose = async function(medId) {
         return;
     }
     const recorded = await recordManualInventoryDose(med, member, amountTaken, result, result.inventorySource || 'main');
+    if (recorded.cancelled) return;
     if (!recorded.ok) {
         await appAlert(recorded.error || 'Unable to record dose.');
         return;
@@ -11386,7 +11805,8 @@ window.scanCustomLabelForSupplementalDose = async function() {
             const amount = parseAmount(result[`amount_${index}`], NaN);
             const recorded = await recordManualInventoryDose(med, member, amount, result, medKitItemSourceValue(scannedKit, item));
             if (!recorded.ok) {
-                await appAlert(`${med.name}: ${recorded.error || 'Unable to record dose.'}`);
+                await sync();
+                if (!recorded.cancelled) await appAlert(`${med.name}: ${recorded.error || 'Unable to record dose.'}`);
                 return;
             }
         }
@@ -11466,7 +11886,8 @@ window.scanCustomLabelForSupplementalDose = async function() {
         const amount = parseAmount(result[`amount_${index}`], NaN);
         const recorded = await recordManualInventoryDose(med, member, amount, result, result[`source_${index}`] || 'main');
         if (!recorded.ok) {
-            await appAlert(`${med.name}: ${recorded.error || 'Unable to record dose.'}`);
+            await sync();
+            if (!recorded.cancelled) await appAlert(`${med.name}: ${recorded.error || 'Unable to record dose.'}`);
             return;
         }
     }
@@ -12036,6 +12457,10 @@ window.openMedProfile = function(id) {
     const med = db.inventory.find(m => m.id === id);
     if (!med) return void appAlert("Medication not found.");
     document.getElementById('modal-med-name').value = med.name;
+    const maxDoseInput = document.getElementById('modal-max-dose');
+    maxDoseInput.value = med.maxDose24h?.amount ?? '';
+    maxDoseInput.dataset.scope = medicationDoseLimitScope(med);
+    maxDoseInput.dataset.unit = medicationDoseLimitUnit(med);
     document.getElementById('modal-expiry').value = med.expiry;
     document.getElementById('modal-title').innerText = `${med.name} Profile`;
     document.getElementById('modal-stock').value = med.stock;
@@ -12081,6 +12506,8 @@ window.saveMedProfile = async function() {
     if (med) {
         // 1. Update text fields
         const updatedName = document.getElementById('modal-med-name').value.trim();
+        const doseLimit = collectInventoryDoseLimit('modal');
+        if (doseLimit.error) return void appAlert(doseLimit.error, 'Maximum Dose');
         let barcodeCodes = collectProfileBarcodeCodes(true);
         if (barcodeCodes.length === 0) barcodeCodes = [createMedicationCode()];
         if (!updatedName) {
@@ -12168,6 +12595,7 @@ window.saveMedProfile = async function() {
             return;
         }
         med.name = updatedName;
+        med.maxDose24h = doseLimit.value;
         med.strength = nextStrength;
         med.units = nextUnits;
         med.displayStrength = nextDisplayStrength;
@@ -12252,7 +12680,7 @@ function frequencyOptionsHtml(selected = 'QD') {
         ['QW', 'Once Weekly'],
         ['QXW', 'Every X Weeks'],
         ['XPW', 'X Times Per Week'],
-        ['QXH', 'Every X Hours'],
+        ['QXH', 'Every X hours (scheduled)'],
         ['PRN', 'As needed'],
         ['Monthly', 'Once Monthly']
     ];
@@ -12351,7 +12779,9 @@ function updateOrderSetStrengthOptions(row, selectedMedId = '') {
     const strengthSelect = row.querySelector('.os-med-strength');
     if (!input || !strengthSelect) return;
 
-    const matches = db.inventory.filter(med => med.name === input.value);
+    selectedMedId ||= strengthSelect.value;
+    const search = input.value.trim().toLowerCase();
+    const matches = search ? db.inventory.filter(med => med.name.trim().toLowerCase() === search) : [];
     strengthSelect.innerHTML = '';
     matches.forEach(med => {
         const opt = document.createElement('option');
@@ -12393,12 +12823,34 @@ function renderOrderSetMedicationPreview(row = null) {
 }
 
 function setActiveOrderSetRow(row) {
-    document.querySelectorAll('#order-set-med-list .order-set-med-row.active').forEach(item => item.classList.remove('active'));
-    if (row) row.classList.add('active');
+    document.querySelectorAll('#order-set-med-list .order-set-med-row').forEach(item => {
+        item.classList.toggle('active', item === row);
+        item.hidden = item !== row;
+    });
+    renderOrderSetMedicationNav();
     renderOrderSetMedicationPreview(row);
 }
 
+function renderOrderSetMedicationNav() {
+    const nav = document.getElementById('order-set-med-nav');
+    if (!nav) return;
+    const rows = [...document.querySelectorAll('#order-set-med-list .order-set-med-row')];
+    const scrollTop = nav.scrollTop;
+    nav.innerHTML = rows.length ? `<div class="regimen-med-nav-heading">Medications <span>${rows.length}</span></div>` + rows.map((row, index) => {
+        const med = getOrderSetRowMed(row);
+        const detail = row.querySelector('.os-calculated-dose')?.value;
+        const freq = formatFrequency({ freq: row.querySelector('.os-freq')?.value, intervalHours: Number(row.querySelector('.os-interval-hours')?.value) });
+        return `<button type="button" aria-pressed="${row.classList.contains('active')}" class="regimen-med-nav-item"><span>${index + 1}</span><span><strong>${escapeHtml(med?.name || 'New medication')}</strong><small>${escapeHtml([detail, freq].filter(Boolean).join(' | '))}</small></span></button>`;
+    }).join('') : '';
+    nav.scrollTop = scrollTop;
+    nav.querySelectorAll('button').forEach((button, index) => button.addEventListener('click', () => {
+        setActiveOrderSetRow(rows[index]);
+        nav.querySelectorAll('button')[index]?.focus({ preventScroll: true });
+    }));
+}
+
 function renderOrderSetBuilderSummary() {
+    renderOrderSetMedicationNav();
     const container = document.getElementById('order-set-builder-summary');
     if (!container) return;
     const rows = Array.from(document.querySelectorAll('#order-set-med-list .order-set-med-row'));
@@ -12413,7 +12865,7 @@ function renderOrderSetBuilderSummary() {
         const qty = row.querySelector('.os-dose')?.value || '';
         const freq = row.querySelector('.os-freq')?.value || '';
         const prnFreq = row.querySelector('.os-prn-schedule-freq')?.value || '';
-        const effectiveFreq = freq === 'PRN' && prnFreq ? `PRN + ${prnFreq}` : freq;
+        const effectiveFreq = formatFrequency({ freq, prnScheduleFreq: prnFreq, intervalHours: Number(row.querySelector('.os-interval-hours')?.value) });
         const times = Array.from(row.querySelectorAll('.os-time-input')).map(input => input.value).filter(Boolean).join(', ');
         return `<div class="regimen-summary-line">
             <span class="regimen-summary-index">${index + 1}</span>
@@ -12433,23 +12885,31 @@ function orderSetBuilderDraftItems() {
 function orderSetBuilderEffectiveEndDate() {
     const startDate = document.getElementById('order-set-start')?.value || localDateKey();
     const mode = document.getElementById('order-set-duration-mode')?.value || 'range';
-    const count = Math.max(1, parseInt(document.getElementById('order-set-duration-count')?.value, 10) || 1);
+    const count = Number(document.getElementById('order-set-duration-count')?.value);
     if (mode === 'range') return document.getElementById('order-set-end')?.value || 'Ongoing';
+    if (!validRegimenDurationCount(count)) return '';
     if (mode === 'days') return addDaysKey(startDate, count - 1);
     const memberId = document.getElementById('order-set-member')?.value || '';
     const items = orderSetBuilderDraftItems();
     return items.length
         ? regimenEndDateForDoseCount({ id: 'regimen-builder-preview', name: 'Preview', items }, memberId, startDate, count)
-        : startDate;
+        : '';
 }
 
-function renderOrderSetDurationResult() {
+function validRegimenDurationCount(count) {
+    return Number.isInteger(count) && count >= 1 && count <= maximumCourseCount;
+}
+
+function renderOrderSetDurationResult(endDate = orderSetBuilderEffectiveEndDate()) {
     const target = document.getElementById('order-set-duration-result');
     if (!target) return;
     const startDate = document.getElementById('order-set-start')?.value || localDateKey();
-    const endDate = orderSetBuilderEffectiveEndDate();
     const mode = document.getElementById('order-set-duration-mode')?.value || 'range';
-    const count = Math.max(1, parseInt(document.getElementById('order-set-duration-count')?.value, 10) || 1);
+    const count = Number(document.getElementById('order-set-duration-count')?.value);
+    if (!endDate) {
+        target.textContent = validRegimenDurationCount(count) ? 'Add a scheduled medication and check its therapy dates.' : `Enter a whole number from 1 to ${maximumCourseCount}.`;
+        return;
+    }
     target.textContent = mode === 'range'
         ? (endDate === 'Ongoing' ? `Starts ${compactScheduleDateLabel(startDate)} and continues until stopped` : `${compactScheduleDateLabel(startDate)} through ${compactScheduleDateLabel(endDate)}`)
         : mode === 'days'
@@ -12541,7 +13001,7 @@ function regimenCycleText(item, regimenStart = '', regimenEnd = '') {
     return `${dayText}${dateText}`;
 }
 
-function orderSetRowPreviewItem(row, index) {
+function orderSetRowPreviewItem(row, index, header = orderSetBuilderTitle()) {
     const med = getOrderSetRowMed(row);
     const freq = row.querySelector('.os-freq')?.value || '';
     const prnScheduleFreq = row.querySelector('.os-prn-schedule-freq')?.value || '';
@@ -12552,7 +13012,6 @@ function orderSetRowPreviewItem(row, index) {
     const weekdays = Array.from(row.querySelectorAll('.os-weekday-input:checked')).map(input => input.value);
     const timesPerWeek = timingFreq === 'XPW' ? weekdays.length : null;
     const rawTimes = Array.from(row.querySelectorAll('.os-time-input')).map(input => input.value).filter(Boolean);
-    const header = orderSetBuilderTitle();
     const cycleStartDay = normalizeRegimenCycleStartDay(row.querySelector('.os-cycle-start')?.value || 1);
     const cycleDurationDays = normalizeRegimenCycleDuration(row.querySelector('.os-cycle-duration')?.value || '');
     const cycleMode = row.querySelector('.os-cycle-mode')?.value || 'days';
@@ -12573,14 +13032,14 @@ function orderSetRowPreviewItem(row, index) {
         cycleStartDate: cycleMode === 'dates' ? (row.querySelector('.os-cycle-start-date')?.value || '') : '',
         cycleEndDate: cycleMode === 'dates' ? (row.querySelector('.os-cycle-end-date')?.value || '') : ''
     };
-    const itemWindow = orderSetItemDateWindow(proxy, header.startDate || localDateKey(), header.endDate || 'Ongoing');
     const reportSchedule = {
-        ...proxy,
+        ...orderSetItemTimingProxy(proxy, header.startDate, header.endDate || 'Ongoing'),
         id: `regimen-builder-${index}`,
-        startDate: itemWindow.startDate || header.startDate || localDateKey(),
-        endDate: itemWindow.endDate || header.endDate || 'Ongoing',
         startTime: proxy.times?.[0] || ''
     };
+    if (header.endDate && document.getElementById('order-set-duration-mode')?.value === 'doses') {
+        applyRegimenMedicationCourse(reportSchedule, Number(document.getElementById('order-set-duration-count').value));
+    }
     const linkMode = row.querySelector('.os-link-mode')?.value || '';
     const linkTargets = selectedOptionValues(row.querySelector('.os-link-target'))
         .map(rowId => document.querySelector(`#order-set-med-list .order-set-med-row[data-row-id="${cssEscape(rowId)}"]`))
@@ -12603,9 +13062,9 @@ function orderSetRowPreviewItem(row, index) {
     };
 }
 
-function orderSetBuilderPreviewItems() {
+function orderSetBuilderPreviewItems(header = orderSetBuilderTitle()) {
     return Array.from(document.querySelectorAll('#order-set-med-list .order-set-med-row'))
-        .map((row, index) => orderSetRowPreviewItem(row, index + 1));
+        .map((row, index) => orderSetRowPreviewItem(row, index + 1, header));
 }
 
 const regimenReportColumns = [
@@ -12744,14 +13203,13 @@ function regimenReportBody(title, memberText, startDate, endDate, items, reminde
         </div>`;
 }
 
-function regimenReportBodyFromBuilder(options = {}) {
-    const header = orderSetBuilderTitle();
+function regimenReportBodyFromBuilder(options = {}, header = orderSetBuilderTitle()) {
     return regimenReportBody(
         header.name,
         header.memberText,
         header.startDate,
         header.endDate,
-        orderSetBuilderPreviewItems(),
+        orderSetBuilderPreviewItems(header),
         selectedMonitoringReminderTypes('order-set'),
         document.getElementById('order-set-reminder-note')?.value.trim() || '',
         header.memberId,
@@ -12762,8 +13220,9 @@ function regimenReportBodyFromBuilder(options = {}) {
 window.renderOrderSetPdfPreview = function() {
     const preview = document.getElementById('order-set-pdf-preview');
     if (!preview) return;
-    renderOrderSetDurationResult();
-    preview.innerHTML = regimenReportBodyFromBuilder();
+    const header = orderSetBuilderTitle();
+    renderOrderSetDurationResult(header.endDate);
+    preview.innerHTML = regimenReportBodyFromBuilder({}, header);
 };
 
 function regimenPreviewFilenamePrefix(name) {
@@ -12793,7 +13252,7 @@ function regimenReportSourceFromBuilder() {
         memberText: header.memberText,
         startDate: header.startDate,
         endDate: header.endDate,
-        items: orderSetBuilderPreviewItems(),
+        items: orderSetBuilderPreviewItems(header),
         reminderTypes: selectedMonitoringReminderTypes('order-set'),
         reminderNote: document.getElementById('order-set-reminder-note')?.value.trim() || '',
         memberId: header.memberId,
@@ -12889,7 +13348,12 @@ window.addOrderSetMedicationRow = function(item = null) {
     const selectedMed = item?.medId ? db.inventory.find(med => med.id === item.medId) : null;
     const row = document.createElement('div');
     row.className = 'sunken-panel order-set-med-row';
-    row.dataset.rowId = item?.rowId || `osrow_${++orderSetRowCounter}`;
+    let rowId = item?.rowId;
+    if (!rowId) {
+        do { rowId = `osrow_${++orderSetRowCounter}`; }
+        while (container.querySelector(`[data-row-id="${rowId}"]`));
+    }
+    row.dataset.rowId = rowId;
     row.dataset.linkTargetRowId = item?.linkTargetRowId || '';
     row.dataset.linkTargetRowIds = uniqueValues(item?.linkTargetRowIds?.length ? item.linkTargetRowIds : (item?.linkTargetRowId ? [item.linkTargetRowId] : [])).join(',');
     row.dataset.followDelayMinutes = String(item?.linkFollowDelayMinutes || scheduleLinkRules(item).find(rule => rule.mode === 'followed-by')?.followDelayMinutes || 0);
@@ -12900,12 +13364,12 @@ window.addOrderSetMedicationRow = function(item = null) {
                 <strong>${escapeHtml(selectedMed?.name || 'New regimen medication')}</strong>
                 <small>${escapeHtml(selectedMed ? formatMedStrength(selectedMed) : 'Search inventory and choose a strength')}</small>
             </div>
-            <button type="button" class="os-remove">Remove</button>
+            <div class="regimen-med-row-actions"><button type="button" class="os-duplicate">Duplicate</button><button type="button" class="os-remove">Remove</button></div>
         </div>
         <div class="regimen-med-grid">
             <div class="regimen-med-section">
                 <div class="regimen-section-title">Medication</div>
-                <label>Med:<input class="os-med-search" list="med-options" placeholder="Search..." value="${escapeHtml(selectedMed?.name || '')}"></label>
+                <label>Inventory name:<input class="os-med-search" list="med-options" placeholder="Search medications" value="${escapeHtml(selectedMed?.name || '')}"></label>
                 <label>Strength:<select class="os-med-strength"></select></label>
             </div>
             <div class="regimen-med-section">
@@ -12917,16 +13381,18 @@ window.addOrderSetMedicationRow = function(item = null) {
             <div class="regimen-med-section">
                 <div class="regimen-section-title">Schedule</div>
                 <label>Frequency:<select class="os-freq">${frequencyOptionsHtml(item?.freq || 'QD')}</select></label>
-                <div class="field-row os-qod"><label>QOD Start:</label><input class="os-qod-start" type="date" value="${item?.qodStart || ''}"></div>
+                <div class="field-row os-qod"><label>First alternating day:</label><input class="os-qod-start" type="date" value="${item?.qodStart || ''}"></div>
                 <div class="field-row os-anchor"><label>First dose date:</label><input class="os-anchor-date" type="date" value="${item?.anchorDate || ''}"></div>
                 <div class="field-row os-interval"><label>Every:</label><input class="os-interval-hours" type="number" min="1" max="24" step="1" value="${item?.intervalHours || 8}"><span>hrs</span></div>
                 <div class="field-row os-week-interval"><label>Every:</label><input class="os-interval-weeks" type="number" min="1" max="52" step="1" value="${item?.intervalWeeks || 2}"><span>weeks</span></div>
                 <div class="field-row os-weekly-count"><label>Times per week:</label><input class="os-times-per-week" type="number" min="1" max="7" step="1" value="${item?.timesPerWeek || Math.max(item?.weekdays?.length || 0, 1)}"></div>
                 <div class="weekday-picker os-weekdays"><span>Days:</span>${weekdayCheckboxesHtml('os-weekday-input', item?.weekdays || [])}</div>
-                <div class="field-row os-prn-limit"><label>PRN Max:</label><input class="os-prn-max-doses" type="number" min="1" step="1" value="${item?.prnMaxDoses || ''}"><span>doses per</span><input class="os-prn-window-hours" type="number" min="1" max="168" step="1" value="${item?.prnWindowHours || 24}"><span>hrs</span><label>Frequency:</label><select class="os-prn-schedule-freq">${prnFrequencyOptionsHtml(item?.prnScheduleFreq || '')}</select></div>
+                <div class="field-row os-prn-limit"><label>As-needed dose limit:</label><input class="os-prn-max-doses" type="number" min="1" step="1" value="${item?.prnMaxDoses || ''}"><span>doses per</span><input class="os-prn-window-hours" type="number" min="1" max="168" step="1" value="${item?.prnWindowHours || 24}"><span>hours</span><label>Frequency:</label><select class="os-prn-schedule-freq">${prnFrequencyOptionsHtml(item?.prnScheduleFreq || '')}</select></div>
                 <div class="field-row-stacked"><label>Administration Time(s)</label><div class="os-time-fields"></div></div>
             </div>
         </div>
+        <details class="regimen-med-options" ${item && (item.linkMode || item.indication || item.instructions || item.cycleDurationDays || item.cycleStartDay > 1 || regimenCycleMode(item) === 'dates') ? 'open' : ''}>
+        <summary>Therapy dates, linked medications &amp; instructions</summary>
         <div class="regimen-cycle-row">
             <div>
                 <strong>Regimen therapy days</strong>
@@ -12962,16 +13428,25 @@ window.addOrderSetMedicationRow = function(item = null) {
             <label>Used for / Indication<input class="os-indication" type="text" value="${escapeHtml(item?.indication || '')}" placeholder="Reason this medication/supplement is used"></label>
             <label>Instructions<textarea class="os-instructions" rows="2">${escapeHtml(item?.instructions || '')}</textarea></label>
         </div>
+        </details>
     `;
-    row.addEventListener('click', event => {
-        if (!event.target.closest('button')) setActiveOrderSetRow(row);
-    });
     row.querySelector('.os-freq').addEventListener('change', () => { renderOrderSetRowControls(row); renderOrderSetBuilderSummary(); });
     row.querySelector('.os-prn-schedule-freq').addEventListener('change', () => { renderOrderSetRowControls(row); renderOrderSetBuilderSummary(); });
     row.querySelector('.os-med-search').addEventListener('input', () => { updateOrderSetStrengthOptions(row); renderOrderSetLinkOptions(); });
     row.querySelector('.os-med-strength').addEventListener('change', () => { updateOrderSetRowDose(row); renderOrderSetLinkOptions(); renderOrderSetMedicationPreview(row); renderOrderSetBuilderSummary(); });
     row.querySelector('.os-dose').addEventListener('input', () => { updateOrderSetRowDose(row); renderOrderSetMedicationPreview(row); renderOrderSetBuilderSummary(); });
-    row.querySelector('.os-remove').addEventListener('click', () => { row.remove(); renderOrderSetLinkOptions(); renderOrderSetBuilderSummary(); renderOrderSetMedicationPreview(); });
+    row.querySelector('.os-duplicate').addEventListener('click', async () => {
+        const copy = collectOrderSetItem(row);
+        if (!copy || copy.error) return appAlert(copy?.error || 'Choose a medication before duplicating.');
+        addOrderSetMedicationRow({ ...copy, rowId: '', linkMode: '', linkGroup: '', linkTargetRowId: '', linkTargetRowIds: [], linkRules: [], linkFollowDelayMinutes: 0 });
+    });
+    row.querySelector('.os-remove').addEventListener('click', () => {
+        const next = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        setActiveOrderSetRow(next);
+        renderOrderSetLinkOptions();
+        renderOrderSetBuilderSummary();
+    });
     row.querySelectorAll('.os-indication, .os-instructions, .os-time-input').forEach(input => input.addEventListener('input', renderOrderSetBuilderSummary));
     row.querySelectorAll('.os-link-mode, .os-interval-hours, .os-interval-weeks, .os-times-per-week, .os-prn-max-doses, .os-prn-window-hours, .os-qod-start, .os-anchor-date, .os-cycle-mode, .os-cycle-start, .os-cycle-duration, .os-cycle-start-date, .os-cycle-end-date').forEach(input => {
         const handleChange = () => {
@@ -12990,6 +13465,7 @@ window.addOrderSetMedicationRow = function(item = null) {
     renderOrderSetLinkOptions();
     setActiveOrderSetRow(row);
     renderOrderSetBuilderSummary();
+    if (!item) row.querySelector('.os-med-search')?.focus();
 };
 
 function orderSetRowLabel(row) {
@@ -12997,7 +13473,7 @@ function orderSetRowLabel(row) {
     const dose = row.querySelector('.os-dose')?.value || '';
     const freq = row.querySelector('.os-freq')?.value || '';
     const intervalHours = parseInt(row.querySelector('.os-interval-hours')?.value, 10);
-    const freqLabel = freq === 'QXH' && Number.isInteger(intervalHours) ? `Q${intervalHours}H` : freq;
+    const freqLabel = freq ? formatFrequency({ freq, intervalHours }) : '';
     return med ? `${med.name} ${formatMedStrength(med)}${dose ? ` - Qty ${dose}` : ''}${freqLabel ? ` (${freqLabel})` : ''}` : 'Select medication first';
 }
 
@@ -13083,7 +13559,7 @@ function renderOrderSetRowControls(row, existingTimes = null) {
     const timeContainer = row.querySelector('.os-time-fields');
     timeContainer.innerHTML = '';
     if (rawFreq === 'PRN' && !freq) {
-        timeContainer.innerHTML = '<span style="font-size:11px;">No scheduled PRN frequency selected.</span>';
+        timeContainer.innerHTML = '<span style="font-size:11px;">No optional times for as-needed doses.</span>';
         return;
     }
 
@@ -13268,10 +13744,10 @@ function collectOrderSetItem(row) {
     }
     if (freq === 'PRN') {
         if (row.querySelector('.os-prn-max-doses')?.value && (!Number.isInteger(prnMaxDoses) || prnMaxDoses < 1)) {
-            return { error: "PRN maximum doses must be 1 or higher." };
+            return { error: "The as-needed dose limit must be 1 or higher." };
         }
         if (row.querySelector('.os-prn-window-hours')?.value && (!Number.isInteger(prnWindowHours) || prnWindowHours < 1 || prnWindowHours > 168)) {
-            return { error: "PRN maximum window must be between 1 and 168 hours." };
+            return { error: "The as-needed time window must be between 1 and 168 hours." };
         }
         if (!timingFreq) {
             return {
@@ -13351,7 +13827,7 @@ function orderSetItemToSchedule(orderSet, item, index, existingSchedule = null) 
     const timingFreq = scheduleTimingFrequency(item) || item.freq;
     const itemStartDate = ['QW', 'Monthly'].includes(timingFreq) && item.anchorDate ? item.anchorDate : itemWindow.startDate;
     const itemEndDate = timingFreq === 'ONCE' ? itemStartDate : itemWindow.endDate;
-    return {
+    const schedule = {
         id: existingSchedule?.id || `${orderSet.id}_${Date.now()}_${index}`,
         memberId: orderSet.memberId,
         medId: item.medId,
@@ -13378,7 +13854,7 @@ function orderSetItemToSchedule(orderSet, item, index, existingSchedule = null) 
         cycleStartDate: itemWindow.cycleStartDate || '',
         cycleEndDate: itemWindow.cycleEndDate || '',
         startTime: item.startTime || item.times[0] || '',
-        isOneTime: timingFreq === 'ONCE' || (itemStartDate === itemEndDate && itemEndDate !== 'Ongoing'),
+        isOneTime: item.freq === 'ONCE',
         orderSetId: orderSet.id,
         orderSetName: orderSet.name,
         rowId: item.rowId || '',
@@ -13392,6 +13868,16 @@ function orderSetItemToSchedule(orderSet, item, index, existingSchedule = null) 
         rollingAnchorDate: existingSchedule?.rollingAnchorDate || '',
         rollingAnchorTime: existingSchedule?.rollingAnchorTime || ''
     };
+    if (orderSet.durationMode === 'doses') {
+        const error = applyRegimenMedicationCourse(schedule, orderSet.durationCount);
+        if (error) schedule.durationError = error;
+    }
+    return schedule;
+}
+
+function applyRegimenMedicationCourse(schedule, count) {
+    if (schedule.freq === 'ONCE' || schedule.freq === 'PRN') return;
+    return applyScheduleCourse(schedule, 'doses', count, { keepEnd: true });
 }
 
 function orderSetItemTimingProxy(item, startDate, endDate) {
@@ -13478,14 +13964,20 @@ window.saveOrderSet = async function() {
     let startDate = requestedStartDate;
     if (!editId && startDate < localDateKey()) startDate = localDateKey();
     const durationMode = document.getElementById('order-set-duration-mode')?.value || 'range';
-    const durationCount = Math.max(1, parseInt(document.getElementById('order-set-duration-count')?.value, 10) || 1);
+    const durationCount = Number(document.getElementById('order-set-duration-count')?.value);
+    if (durationMode !== 'range' && !validRegimenDurationCount(durationCount)) {
+        window.setMobileRegimenStep('setup');
+        await appAlert(`Enter a whole number from 1 to ${maximumCourseCount} for regimen duration.`);
+        return;
+    }
     let endDate = durationMode === 'range'
         ? (document.getElementById('order-set-end').value || 'Ongoing')
         : (durationMode === 'days' ? addDaysKey(startDate, durationCount - 1) : 'Ongoing');
-    if (!editId && requestedStartDate < startDate && endDate !== 'Ongoing') {
+    if (durationMode === 'range' && !editId && requestedStartDate < startDate && endDate !== 'Ongoing') {
         endDate = addDaysKey(startDate, Math.max(0, daysBetween(endDate, requestedStartDate)));
     }
     if (!name) {
+        window.setMobileRegimenStep('setup');
         await appAlert("Regimen name is required.");
         document.getElementById('order-set-name').focus();
         return;
@@ -13495,6 +13987,8 @@ window.saveOrderSet = async function() {
     for (const row of Array.from(document.querySelectorAll('#order-set-med-list .order-set-med-row'))) {
         const item = collectOrderSetItem(row);
         if (!item || item.error) {
+            window.setMobileRegimenStep('medications');
+            setActiveOrderSetRow(row);
             await appAlert(item?.error || "Check the regimen medication rows.");
             return;
         }
@@ -13514,11 +14008,16 @@ window.saveOrderSet = async function() {
         items.push(item);
     }
     if (items.length === 0) {
+        window.setMobileRegimenStep('medications');
         await appAlert("Add at least one medication to the regimen.");
         return;
     }
     if (durationMode === 'doses') {
         endDate = regimenEndDateForDoseCount({ id: editId || 'preview', name, items }, memberId, startDate, durationCount);
+        if (!endDate) {
+            await appAlert('The selected dose count does not fit the scheduled medications and their therapy dates. Adjust the count or use a date range.');
+            return;
+        }
     }
     const invalidItemWindow = items.find(item => {
         const window = orderSetItemDateWindow(item, startDate, endDate);
@@ -13534,7 +14033,11 @@ window.saveOrderSet = async function() {
         return;
     }
     resolveOrderSetItemLinks(items);
-    const itemTimingProxies = items.map(item => orderSetItemTimingProxy(item, startDate, endDate));
+    const itemTimingProxies = items.map(item => {
+        const proxy = orderSetItemTimingProxy(item, startDate, endDate);
+        if (durationMode === 'doses') applyRegimenMedicationCourse(proxy, durationCount);
+        return proxy;
+    });
     for (const currentTiming of itemTimingProxies) {
         const mismatch = requiredTogetherSchedules(currentTiming, itemTimingProxies)
             .find(target => !schedulesHaveAlignedTiming(currentTiming, target));
@@ -13566,9 +14069,6 @@ window.saveOrderSet = async function() {
         status: '',
         completedAt: ''
     };
-    if (existingIndex >= 0) db.orderSets[existingIndex] = orderSet;
-    else db.orderSets.push(orderSet);
-
     const existingSchedules = db.schedules.filter(schedule => schedule.orderSetId === orderSet.id);
     const existingByRowId = new Map(existingSchedules.filter(schedule => schedule.rowId).map(schedule => [schedule.rowId, schedule]));
     const claimedScheduleIds = new Set();
@@ -13587,10 +14087,13 @@ window.saveOrderSet = async function() {
         return fallback || null;
     };
 
+    const nextSchedules = memberId ? items.map((item, index) => orderSetItemToSchedule(orderSet, item, index, matchExistingSchedule(item))) : [];
+    if (!await validateRegimenMedicationCourses(nextSchedules, orderSet)) return;
+    if (memberId && !await alignRegimenSequence(nextSchedules, orderSet)) return;
+    if (existingIndex >= 0) db.orderSets[existingIndex] = orderSet;
+    else db.orderSets.push(orderSet);
     db.schedules = db.schedules.filter(schedule => schedule.orderSetId !== orderSet.id);
-    if (memberId) {
-        db.schedules.push(...items.map((item, index) => orderSetItemToSchedule(orderSet, item, index, matchExistingSchedule(item))));
-    }
+    db.schedules.push(...nextSchedules);
     createCareRemindersForOrderSet(orderSet);
 
     await sync();
@@ -13615,6 +14118,7 @@ window.editOrderSet = function(id) {
     document.getElementById('order-set-med-list').innerHTML = '';
     setMonitoringReminderSelection('order-set', set.monitoringReminders || [], set.monitoringReminderNote || '', set.memberId || '', set.monitoringReminderSchedule || null, set.monitoringHoldRule || null);
     set.items.forEach(item => addOrderSetMedicationRow(item));
+    setActiveOrderSetRow(document.querySelector('#order-set-med-list .order-set-med-row'));
     switchTab('order-sets');
 };
 
@@ -13626,23 +14130,24 @@ window.assignOrderSet = async function(id) {
         return;
     }
 
-    const result = await showActionModal(`Assign Regimen: ${source.name}`, `
-        <div class="field-row">
-            <label>Member:</label>
-            <select name="memberId">${memberOptionsHtml(source.memberId || '')}</select>
-        </div>
-        <div class="field-row" style="margin-top:8px;">
-            <label>Start:</label><input name="startDate" type="date" value="${escapeHtml(source.startDate || localDateKey())}">
-            <label>End:</label><input name="endDate" type="date" value="${source.endDate === 'Ongoing' ? '' : escapeHtml(source.endDate || '')}">
+    const resultPromise = showActionModal(`Assign Regimen: ${source.name}`, `
+        <div data-action-modal-size="medium" class="profile-regimen-stage-modal">
+            <input type="hidden" name="templateId" value="${escapeHtml(source.id)}">
+            <label>Member<select name="memberId">${memberOptionsHtml(source.memberId || '')}</select></label>
+            ${regimenAssignmentDurationHtml(source)}
         </div>
     `, 'Assign');
+    window.toggleProfileRegimenDurationFields(document.querySelector('.profile-regimen-stage-modal [name="durationMode"]'));
+    const result = await resultPromise;
     if (!result) return;
     if (!result.memberId || !result.startDate) {
         await appAlert("Member and start date are required to assign a regimen.");
         return;
     }
 
-    const assignedSet = buildAssignedOrderSetFromTemplate(source, result.memberId, result.startDate, result.endDate || 'Ongoing');
+    const duration = regimenAssignmentDuration(source, result, result.memberId, result.startDate);
+    if (duration.error) return appAlert(duration.error);
+    const assignedSet = { ...buildAssignedOrderSetFromTemplate(source, result.memberId, result.startDate, duration.endDate), ...duration };
     const invalidAnchor = assignedSet.items.find(item =>
         ['QW', 'Monthly'].includes(scheduleTimingFrequency(item) || item.freq) &&
         item.anchorDate &&
@@ -13656,8 +14161,11 @@ window.assignOrderSet = async function(id) {
         return;
     }
 
+    const nextSchedules = assignedSet.items.map((item, index) => orderSetItemToSchedule(assignedSet, item, index));
+    if (!await validateRegimenMedicationCourses(nextSchedules, assignedSet)) return;
+    if (!await alignRegimenSequence(nextSchedules, assignedSet)) return;
     db.orderSets.push(assignedSet);
-    db.schedules.push(...assignedSet.items.map((item, index) => orderSetItemToSchedule(assignedSet, item, index)));
+    db.schedules.push(...nextSchedules);
     createCareRemindersForOrderSet(assignedSet);
     await sync();
 };
@@ -13745,7 +14253,7 @@ window.printOrderSetLabel = function(id) {
                 ${entry.instructions ? `<br>Note: ${escapeHtml(entry.instructions)}` : ''}
             </div>`).join('');
         const memberLine = member
-            ? `${member.firstName} ${member.lastName} | ${set.startDate}-${set.endDate}`
+            ? `${memberLabelName(member)} | ${set.startDate}-${set.endDate}`
             : 'Reusable regimen';
         const continuation = pages.length > 1 ? ` | ${pageIndex + 1}/${pages.length}` : '';
         return `
@@ -13798,7 +14306,11 @@ function regimenReportItemsFromOrderSet(set) {
     if (!set) return [];
     const sourceItems = set.memberId
         ? db.schedules.filter(schedule => schedule.orderSetId === set.id && !isScheduleArchived(schedule))
-        : (set.items || []).map(item => orderSetItemTimingProxy(item, set.startDate, set.endDate));
+        : (set.items || []).map(item => {
+            const proxy = orderSetItemTimingProxy(item, set.startDate, set.endDate);
+            if (set.durationMode === 'doses') applyRegimenMedicationCourse(proxy, set.durationCount);
+            return proxy;
+        });
     return sourceItems.map((item, index) => {
         const med = db.inventory.find(candidate => candidate.id === item.medId);
         const times = getScheduleTimes(item);
@@ -14009,7 +14521,7 @@ function renderOrderSets() {
             ${isTemplate ? `<button onclick="assignOrderSet('${escapeHtml(set.id)}')">Assign</button>` : ''}
             <button onclick="printOrderSetLabel('${escapeHtml(set.id)}')">Regimen Label</button>
             ${!isTemplate && activeSchedules.length ? `<button onclick="printOrderSetMedicationLabel('${escapeHtml(set.id)}')">Individual Labels</button>` : ''}
-            ${!isTemplate && activeSchedules.length ? `<button onclick="administerOrderSet('${escapeHtml(set.id)}')">Administer</button>` : ''}
+            ${!isTemplate && activeSchedules.length ? `<button ${regimenHold.allHeld ? 'disabled title="Remove the medication hold before documenting this regimen"' : ''} onclick="administerOrderSet('${escapeHtml(set.id)}')">${regimenHold.allHeld ? 'Regimen On Hold' : 'Administer'}</button>` : ''}
             ${!isTemplate && activeSchedules.length ? `<button class="hold-med-button" onclick="toggleOrderSetHold('${escapeHtml(set.id)}')">&#10074;&#10074; ${regimenHold.anyHeld ? 'Remove Hold' : 'Hold'}</button>` : ''}
             ${!isTemplate ? containerActions : ''}
             <button onclick="editOrderSet('${escapeHtml(set.id)}')">Edit</button>
@@ -15992,6 +16504,7 @@ function buildPrepackDefinition(memberId, sourceLabel, rows, selection = null) {
     return {
         memberId,
         memberName: memberDisplayName(member),
+        labelMemberName: memberLabelName(member),
         sourceLabel,
         queueId: queueSeed,
         title: `${selection?.primaryMedicationName ? `${selection.primaryMedicationName} | ` : ''}${memberDisplayName(member)} | ${days[0]?.date || selection?.startDate || ''}${days.length > 1 ? ` - ${days[days.length - 1].date}` : (!days.length && selection?.endDate && selection.endDate !== selection.startDate ? ` - ${selection.endDate}` : '')}`,
@@ -16028,6 +16541,7 @@ function prepackRowsForSelection(selection) {
             .filter(instance => !selection.specificTime || instance.time === selection.specificTime)
             .filter(instance => !excludedInstances.has(instance.key))
             .filter(instance => !excludedPrepackDates.has(instance.date))
+            .filter(instance => scheduleInstanceCanBePrepacked(schedule, instance))
             .forEach(instance => rows.push({ schedule, med, instance }));
     });
     const expandedRows = expandPrepackRowsWithTogetherLinks(rows, selection);
@@ -16051,6 +16565,7 @@ function expandPrepackRowsWithTogetherLinks(rows, selection = {}) {
     const candidateByMember = new Map();
     const pushRow = (row) => {
         if (!row?.schedule || !row?.med || !row?.instance) return false;
+        if (!scheduleInstanceCanBePrepacked(row.schedule, row.instance)) return false;
         const key = `${row.schedule.id}|${row.instance.key || scheduleInstanceKey(row.schedule.id, row.instance.date, row.instance.time)}`;
         if (queued.has(key)) return false;
         queued.add(key);
@@ -16195,6 +16710,7 @@ function reconcilePrepackQueue(queue) {
     });
     queue.days = fresh.days;
     queue.memberName = fresh.memberName;
+    queue.labelMemberName = fresh.labelMemberName;
     queue.title = fresh.title;
     updatePrepackQueueStatus(queue);
     return changed;
@@ -16345,25 +16861,14 @@ async function createPrepackQueue(definition, options = {}) {
         prepackSelectionFingerprint(queue.selection) === fingerprint
     );
     if (existing) {
-        const previousCodes = new Map((existing.days || []).map(day => [
-            day.date,
-            { prepackCode: day.prepackCode || '', prepackScanCode: day.prepackScanCode || '' }
-        ]));
         existing.memberName = definition.memberName;
+        existing.labelMemberName = definition.labelMemberName;
         existing.sourceLabel = definition.sourceLabel;
         existing.title = definition.title;
         existing.selection = definition.selection;
         existing.scheduledFor = options.scheduledFor || existing.scheduledFor || '';
         existing.labelsPrinted = existing.labelsPrinted || options.labelsPrinted === true;
-        existing.days = definition.days;
-        existing.days.forEach(day => {
-            const previous = previousCodes.get(day.date);
-            day.prepackCode = previous?.prepackCode || day.prepackCode || '';
-            day.prepackScanCode = previous?.prepackScanCode || '';
-        });
-        ensurePrepackDayCodes(existing);
-        existing.currentDayIndex = 0;
-        updatePrepackQueueStatus(existing);
+        reconcilePrepackQueue(existing);
         activePrepackQueueId = existing.id;
         await sync();
         return existing;
@@ -16372,6 +16877,7 @@ async function createPrepackQueue(definition, options = {}) {
         id: definition.queueId || prepackQueueId(),
         memberId: definition.memberId,
         memberName: definition.memberName,
+        labelMemberName: definition.labelMemberName,
         sourceLabel: definition.sourceLabel,
         title: definition.title,
         selection: definition.selection,
@@ -16500,8 +17006,9 @@ function prepackWorkspaceHtml(queue) {
     const scanner = queue.status === 'completed'
         ? '<div class="prepack-complete-banner">&#10003; Prepackage complete</div>'
         : `<div class="prepack-scanner">
-            <label for="prepack-scan-input">Scan medication QR code:</label>
+            <label for="prepack-scan-input">Scan medication code:</label>
             ${prepackScannerInputHtml(queue.id)}
+            <button type="button" class="mobile-camera-scan-button" onclick="scanMedicationCodeWithCamera('prepack-scan-input','scanPrepackCode','${escapeHtml(queue.id)}')"><span class="win98-icon icon-view"></span>Camera</button>
             <button type="button" onclick="markPrepackDayManual('${escapeHtml(queue.id)}')">Prepacked Manually</button>
             <span>${nextItem ? `Next: ${escapeHtml(nextItem.medName)} at ${escapeHtml(nextItem.time)}` : 'Day complete'}</span>
         </div>`;
@@ -16519,7 +17026,7 @@ function prepackWorkspaceHtml(queue) {
     return `
         <div class="prepack-workspace-header">
             <div><strong>${escapeHtml(queue.memberName || queue.title)}</strong><br><small>${escapeHtml(queue.sourceLabel || '')} | ${escapeHtml(scheduledText)}</small></div>
-            <div>
+            <div class="prepack-workspace-actions">
                 ${medicationActions}
                 ${labelGroupButton}
                 <button type="button" onclick="editPrepackDateRange('${escapeHtml(queue.id)}')">Edit Date Range</button>
@@ -18443,7 +18950,7 @@ function prepackLinkedGroupLabelBlockHtml(queue, primaryItem, linkedItems) {
     return `<div class="prepack-linked-label-group">
         <div class="label-title">${escapeHtml(primaryName)}</div>
         <div class="label-small">Dose: ${escapeHtml(primaryDose)} | Qty: ${escapeHtml(primaryQty)}</div>
-        <div class="label-small">Member: ${escapeHtml(queue.memberName || '')}</div>
+        <div class="label-small">Member: ${escapeHtml(prepackQueueLabelMemberName(queue))}</div>
         <div class="label-small linked-label-heading"><b>Take together:</b></div>
         ${linkedItems.map(prepackLinkedLabelLineHtml).join('')}
         ${instructionLines.map(line => `<div class="label-small"><b>Instructions:</b> ${escapeHtml(line)}</div>`).join('')}
@@ -18501,7 +19008,7 @@ function prepackDayLabelHtml(queue, day) {
         ).join('')
         : '<div class="label-med-row">No medications in this prepack</div>';
     return `<div class="${labelClass} prepack-day-label${barcodeDataUrl ? ' prepack-coded-label' : ''}">
-        <div class="label-date label-date-with-icon">${escapeHtml(day.date)} - ${escapeHtml(queue.memberName || '')}${labelShiftIconHtml(queue.selection?.prepackShift)}</div>
+        <div class="label-date label-date-with-icon">${escapeHtml(day.date)} - ${escapeHtml(prepackQueueLabelMemberName(queue))}${labelShiftIconHtml(queue.selection?.prepackShift)}</div>
         ${rows}
         ${barcodeDataUrl ? `<img class="prepack-label-code" src="${barcodeDataUrl}" alt="Prepack barcode">` : ''}
     </div>`;
@@ -18769,7 +19276,7 @@ function vitalTypeLabel(type, reading = null, member = null) {
     if (type === 'bp' && reading && !Number.isFinite(parseAmount(reading.systolic, NaN)) && Number.isFinite(parseAmount(reading.hr, NaN))) {
         return 'Heart Rate / Pulse';
     }
-    return { bp: 'BP / HR', weight: 'Weight', glucose: 'Blood Glucose', temperature: 'Temperature' }[type] || type;
+    return { bp: 'Blood Pressure / Heart Rate', weight: 'Weight', glucose: 'Blood Glucose', temperature: 'Temperature' }[type] || type;
 }
 
 function formatVitalReading(reading) {
@@ -18841,7 +19348,7 @@ window.renderVitalTypeOptions = function() {
     const selected = select.value;
     const member = db.family.find(item => item.id === document.getElementById('vital-member-select')?.value);
     const standardOptions = [
-        ['bp', 'BP / Heart Rate'],
+        ['bp', 'Blood Pressure / Heart Rate'],
         ['weight', 'Weight'],
         ['glucose', 'Blood Glucose'],
         ['temperature', 'Temperature']
@@ -18913,7 +19420,7 @@ window.saveVitalReading = async function() {
         reading.systolic = parseAmount(document.getElementById('vital-systolic').value, NaN);
         reading.diastolic = parseAmount(document.getElementById('vital-diastolic').value, NaN);
         reading.hr = parseAmount(document.getElementById('vital-hr').value, NaN);
-        if (isNaN(reading.systolic) || isNaN(reading.diastolic)) return void appAlert("Systolic and diastolic BP are required.");
+        if (isNaN(reading.systolic) || isNaN(reading.diastolic)) return void appAlert('Enter both blood pressure readings (top and bottom numbers).');
         if (isNaN(reading.hr)) reading.hr = '';
     } else if (selectedType === 'weight') {
         reading.weight = parseAmount(document.getElementById('vital-weight').value, NaN);
@@ -19256,7 +19763,7 @@ function renderVitals() {
 
 function getVitalChartConfigs(member = null) {
     const standardCharts = [
-        { type: 'bp', title: 'BP / HR', unit: 'mmHg / bpm', series: [
+        { type: 'bp', title: 'Blood Pressure / Heart Rate', unit: 'mmHg / bpm', series: [
             { key: 'systolic', label: 'Systolic', color: '#0000aa' },
             { key: 'diastolic', label: 'Diastolic', color: '#008000' },
             { key: 'hr', label: 'Heart Rate', color: '#aa00aa' }
@@ -19474,7 +19981,7 @@ function renderMemberAdherenceProfile(memberId) {
             </div>
         </div>`;
     if (totalDue === 0) {
-        container.innerHTML = `${toolbar}<div class="empty-state">No scheduled non-PRN doses were due for this ${adherencePeriodLabel(memberAdherencePeriod).toLowerCase()} view.</div>`;
+        container.innerHTML = `${toolbar}<div class="empty-state">No regularly scheduled doses were due for this ${adherencePeriodLabel(memberAdherencePeriod).toLowerCase()} view.</div>`;
         return;
     }
     const statusClass = adherenceStatusClass(overall);
@@ -19840,7 +20347,7 @@ function retimeDosePreviewHtml(schedule, originalDate, originalTime, newDate, ne
         .map(instance => `<tr><td>${escapeHtml(instance.date)}</td><td>${escapeHtml(instance.time)}${instance.retimed ? ' *' : ''}</td></tr>`)
         .join('');
     return `<table class="interval-preview-table">
-        <thead><tr><th>Date</th><th>${isQxh ? 'Future qXh dose times' : 'Rescheduled future doses'}</th></tr></thead>
+        <thead><tr><th>Date</th><th>${isQxh ? 'Future dose times' : 'Rescheduled future doses'}</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="2">No future doses in preview window.</td></tr>'}</tbody>
     </table>`;
 }
@@ -19887,7 +20394,8 @@ window.retimeScheduleInstance = async function(scheduleId, originalDate, origina
     const timingGroup = [schedule, ...linkedTimingSchedules];
     const beforeRetimes = new Map(timingGroup.map(item => [item.id, cloneScheduleSnapshot(item)]));
     const isQxh = scheduleTimingFrequency(schedule) === 'QXH';
-    const canMoveFuture = !['ONCE', 'PRN'].includes(scheduleTimingFrequency(schedule));
+    const countedCourse = timingGroup.some(item => item.durationMode === 'doses');
+    const canMoveFuture = !countedCourse && !['ONCE', 'PRN'].includes(scheduleTimingFrequency(schedule));
     const linkedImpact = linkedTimingSchedules.length
         ? `<div class="linked-timing-impact" style="margin-bottom:8px;"><strong>Linked dose:</strong> This also moves ${escapeHtml(linkedTimingSchedules.map(item => db.inventory.find(linkedMed => linkedMed.id === item.medId)?.name || 'linked medication').join(', '))}. Must-take-together doses stay on the same date and time.</div>`
         : '';
@@ -19907,10 +20415,11 @@ window.retimeScheduleInstance = async function(scheduleId, originalDate, origina
                 <span>This one administration moves. The rest of the schedule stays exactly as-is.</span>
             </button>
             ${canMoveFuture ? `<button type="button" class="retime-choice-button future" data-scope="future" onclick="selectRetimeScope('future','${escapeHtml(schedule.id)}','${escapeHtml(originalDate)}','${escapeHtml(originalTime)}')">
-                <strong>${isQxh ? 'Move qXh dose and adjust future times' : 'Reschedule this and all future doses'}</strong>
+                <strong>${isQxh ? 'Move this dose and adjust future times' : 'Reschedule this and all future doses'}</strong>
                 <span>${isQxh ? 'This dose moves and the interval pattern continues from the new time.' : 'Earlier doses stay unchanged. This dose and the remaining repeating pattern move together.'}</span>
             </button>` : ''}
         </div>
+        ${countedCourse ? '<p class="form-help">This course has a fixed number of doses. Move one dose here, or use Modify to change the course.</p>' : ''}
         <div class="field-row-stacked" style="margin-top:8px;">
             <label>Reason / note:<textarea name="note" rows="2" style="width:100%; resize:none;" placeholder="Optional reason shown in audit"></textarea></label>
         </div>
@@ -19931,6 +20440,7 @@ window.retimeScheduleInstance = async function(scheduleId, originalDate, origina
         return;
     }
     const applyScope = result.applyScope || 'single';
+    if (applyScope === 'future' && !canMoveFuture) return;
     if (applyScope === 'future' && !isDateInsideScheduleWindow(schedule, newDate)) {
         await appAlert('A future schedule adjustment must stay inside the medication therapy window. Use Move only this dose for a one-time move beyond that window.');
         return;
@@ -19989,7 +20499,7 @@ window.retimeScheduleInstance = async function(scheduleId, originalDate, origina
         const original = dateTimeFromParts(originalDate, originalTime);
         const next = dateTimeFromParts(newDate, newTime);
         if (!original || !next) {
-            await appAlert('Choose a valid date and time for the qXh schedule adjustment.');
+            await appAlert('Choose a valid date and time for the recurring schedule adjustment.');
             return;
         }
         timingGroup.forEach(item => {
@@ -20004,7 +20514,7 @@ window.retimeScheduleInstance = async function(scheduleId, originalDate, origina
             : upsertScheduleInstanceOverride(item, originalDate, originalTime, newDate, newTime, result.note || '');
         const itemMed = db.inventory.find(candidate => candidate.id === item.medId);
         const scopeText = applyScope === 'future'
-            ? (isQxh ? 'qXh future interval adjusted' : 'this and all future doses rescheduled')
+            ? (isQxh ? 'future interval adjusted' : 'this and all future doses rescheduled')
             : 'single dose only';
         addAudit(item.id === schedule.id ? 'Dose retimed' : 'Linked dose retimed', itemMed?.name || 'Medication', `${memberName} | ${originalDate} ${originalTime} -> ${newDate} ${newTime} | ${scopeText}${item.id === schedule.id ? '' : ` | linked with ${med.name}`}${result.note ? ` | ${result.note}` : ''}`, {
             scheduleId: item.id,
@@ -20194,7 +20704,7 @@ function memberMedicationTimelineHtml(schedule) {
                     const given = isGivenStatus(entry.doseStatus || 'given');
                     return `<button type="button" class="timeline-dose ${given ? 'timeline-given' : 'timeline-not-given'}" title="${escapeHtml(doseStatusLabel(entry.doseStatus || 'given'))}. Click to edit." onclick="event.stopPropagation(); editAdministration('${entry.id}')">${escapeHtml(time)}</button>`;
                 }).join('')
-                : `<span class="timeline-dose" title="${isPrnActiveOnDate(schedule, dateKey) ? 'No PRN administrations documented' : 'PRN medication not active'}">${isPrnActiveOnDate(schedule, dateKey) ? 'PRN' : '-'}</span>`;
+                : `<span class="timeline-dose" title="${isPrnActiveOnDate(schedule, dateKey) ? 'No as-needed doses documented' : 'As-needed medication not active'}">${isPrnActiveOnDate(schedule, dateKey) ? 'As needed' : '-'}</span>`;
         } else {
             const instances = getScheduleInstancesForDate(schedule, dateKey);
             doses = instances.length
@@ -20251,6 +20761,7 @@ function memberScheduleGridHtml(memberId) {
     }).join('');
     const gridRowHtml = (schedule) => {
         const med = db.inventory.find(item => item.id === schedule.medId);
+        const held = !!activeMedicationHoldInfo(schedule)?.active;
         const medName = med ? `${med.name} ${formatMedStrength(med)}` : 'Unknown medication';
         const instructions = schedule.instructions ? `<details class="member-grid-instructions" onclick="event.stopPropagation()">
             <summary><span class="member-grid-caret" aria-hidden="true"></span>Admin Instructions</summary>
@@ -20266,7 +20777,7 @@ function memberScheduleGridHtml(memberId) {
                         const cls = isGivenStatus(entry.doseStatus || 'given') ? 'timeline-given' : 'timeline-not-given';
                         return `<button type="button" class="timeline-dose ${cls}" onclick="event.stopPropagation(); editAdministration('${entry.id}')">${escapeHtml(time)}</button>`;
                     }).join('')
-                    : (isPrnActiveOnDate(schedule, dateKey) ? '<span class="member-grid-prn">PRN</span>' : '');
+                    : (isPrnActiveOnDate(schedule, dateKey) ? '<span class="member-grid-prn">As needed</span>' : '');
                 const todayCellClass = dateKey === localDateKey() ? ' class="member-grid-today"' : '';
                 return `<td${todayCellClass}>${content}</td>`;
             }
@@ -20292,8 +20803,8 @@ function memberScheduleGridHtml(memberId) {
                 ${instructions}
                 <div class="member-grid-actions">
                     <button type="button" onclick="event.stopPropagation(); printSingleLabel('${schedule.id}')">Label</button>
-                    <button type="button" onclick="event.stopPropagation(); administerDose('${schedule.medId}','${schedule.id}')">Administer</button>
-                    <button type="button" onclick="event.stopPropagation(); documentPastDose('${schedule.id}')">Past Dose</button>
+                    <button type="button" ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); administerDose('${schedule.medId}','${schedule.id}')">${held ? 'On Hold' : 'Administer'}</button>
+                    <button type="button" ${held ? 'disabled title="Remove the hold before documenting this medication"' : ''} onclick="event.stopPropagation(); documentPastDose('${schedule.id}')">Past Dose</button>
                     <button type="button" onclick="event.stopPropagation(); openOrderModifier('${schedule.id}')">Modify</button>
                 </div>
             </td>
@@ -20431,7 +20942,7 @@ function todayDoseRows() {
 }
 
 function todayStatusLabel(row) {
-    if (row.status === 'PRN') return 'PRN';
+    if (row.status === 'PRN') return 'As needed';
     if (row.status === 'exception') return doseStatusLabel(row.doseStatus || 'missed');
     if (row.status === 'soon') return 'Due soon';
     return row.status.charAt(0).toUpperCase() + row.status.slice(1);
@@ -20477,7 +20988,7 @@ function renderTodayViewDashboard() {
     const filteredRows = rows.filter(row => todayDashboardRowMatches(row));
     const rowHtml = filteredRows.slice(0, 40).map(row => {
         const statusClass = `today-status-${String(row.status).toLowerCase()}`;
-        const time = row.instance.time || 'PRN';
+        const time = timeToMinutes(row.instance.time) === null ? 'As needed' : row.instance.time;
         if (row.type === 'care-reminder') {
             const type = monitoringParameterTypeById(row.reminder.type, row.reminder.memberId);
             return `<div class="today-dose-row today-care-reminder ${statusClass}" style="--reminder-color:${type.color};">
@@ -20549,7 +21060,7 @@ function renderTodayViewDashboard() {
             ${filterButton('attention', 'Attention', attentionCount)}
             ${filterButton('later', 'Later', counts.later || 0)}
             ${filterButton('given', 'Completed', counts.given || 0)}
-            ${filterButton('PRN', 'PRN', counts.PRN || 0)}
+            ${filterButton('PRN', 'As needed', counts.PRN || 0)}
             ${filterButton('checks', 'Checks', rows.filter(row => row.type === 'care-reminder').length)}
         </div>
         <div class="today-dose-list">${rowHtml || '<div class="today-filter-empty">No items match this view.</div>'}${filteredRows.length > 40 ? `<div class="form-help">Showing 40 of ${filteredRows.length} matching items.</div>` : ''}</div>`;
@@ -20582,7 +21093,7 @@ function renderDashboardRightPanel(rows = todayDoseRows(), counts = null) {
             ? (row.members?.length ? row.members.map(memberDisplayName).join(', ') : 'General')
             : memberDisplayName(row.member);
         return `<button type="button" class="rail-list-button ${row.status === 'overdue' ? 'danger' : 'watch'}" onclick="${action}">
-            <strong>${escapeHtml(row.instance.time || 'PRN')} ${escapeHtml(title)}</strong>
+            <strong>${escapeHtml(timeToMinutes(row.instance.time) === null ? 'As needed' : row.instance.time)} ${escapeHtml(title)}</strong>
             <small>${escapeHtml(memberLabel)} | ${escapeHtml(todayStatusLabel(row))}</small>
         </button>`;
     }).join('') : '<div class="rail-empty">No overdue or due-soon items.</div>';
@@ -20676,7 +21187,7 @@ function dataHealthIssues() {
         if (!usesContainerTracking(scheduleMed) && (!Number.isFinite(doseQty) || doseQty <= 0)) pushIssue({ severity: 'medium', repairable: false, category: 'Schedules', type: 'invalid-dose-quantity', scheduleId: schedule.id, medId: schedule.medId, memberId: schedule.memberId, message: `${scheduleMedName} has a dose quantity of 0 or less.` });
         const intervalHours = parseInt(schedule.intervalHours, 10);
         if (schedule.freq === 'QXH' && (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 24)) pushIssue({ severity: 'medium', repairable: false, category: 'Schedules', type: 'invalid-interval', scheduleId: schedule.id, medId: schedule.medId, memberId: schedule.memberId, message: `${scheduleMedName} has an invalid every-X-hours interval.` });
-        if (schedule.freq === 'QXH' && !(schedule.startTime || getScheduleTimes(schedule)[0])) pushIssue({ severity: 'medium', repairable: false, category: 'Schedules', type: 'missing-interval-anchor', scheduleId: schedule.id, medId: schedule.medId, memberId: schedule.memberId, message: `${scheduleMedName} needs a qXh start time.` });
+        if (schedule.freq === 'QXH' && !(schedule.startTime || getScheduleTimes(schedule)[0])) pushIssue({ severity: 'medium', repairable: false, category: 'Schedules', type: 'missing-interval-anchor', scheduleId: schedule.id, medId: schedule.medId, memberId: schedule.memberId, message: `${scheduleMedName} needs a start time for its recurring interval.` });
         if (schedule.freq === 'QOD' && !(schedule.qodStart || schedule.startDate)) pushIssue({ severity: 'medium', repairable: false, category: 'Schedules', type: 'missing-qod-anchor', scheduleId: schedule.id, medId: schedule.medId, memberId: schedule.memberId, message: `${scheduleMedName} needs an every-other-day anchor/start date.` });
         if (!isScheduleArchived(schedule)) {
             db.schedules
@@ -20989,11 +21500,16 @@ function renderInventoryStatus() {
     if (!container) return;
 
     const groups = getInventoryStatusGroups();
+    const expanded = new Set([...container.querySelectorAll('details[open]')].map(details => details.dataset.inventoryStatusMore));
     const section = (title, items, className, mark) => `
         <div class="inventory-status-box ${className}">
             <div class="inventory-status-heading"><span class="inventory-status-mark">${mark}</span><strong>${title}</strong><span class="inventory-status-count">${items.length}</span></div>
             ${items.length
-                ? `<ul>${items.slice(0, 8).map(inventoryStatusItemHtml).join('')}${items.length > 8 ? `<li>+${items.length - 8} more</li>` : ''}</ul>`
+                ? `<ul>${items.slice(0, 8).map(inventoryStatusItemHtml).join('')}</ul>
+                    ${items.length > 8 ? `<details class="inventory-status-more" data-inventory-status-more="${className}" ${expanded.has(className) ? 'open' : ''}>
+                        <summary><span class="inventory-status-show-more">Show ${items.length - 8} more</span><span class="inventory-status-show-less">Show fewer</span></summary>
+                        <ul>${items.slice(8).map(inventoryStatusItemHtml).join('')}</ul>
+                    </details>` : ''}`
                 : '<div class="status-ok">None</div>'}
         </div>`;
 
@@ -21584,7 +22100,7 @@ function memberMedicationReviewHtml(member, options = {}) {
 function memberMedicationSummaryReportBody(member, options = {}) {
     return `
         <h2>${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)}</h2>
-        <div class="muted">Includes active scheduled medications, supplements, and PRN medications.</div>
+        <div class="muted">Includes active scheduled medications, supplements, and as-needed medications.</div>
         <h2>Medications/Supplements Summary</h2>
         ${memberMedicationReviewHtml(member, options)}`;
 }
@@ -21615,7 +22131,7 @@ async function chooseMedicationSummaryOutputOptions(member, mode) {
     const medicationOptions = schedules.map(schedule => {
         const med = db.inventory.find(item => item.id === schedule.medId);
         if (!med) return '';
-        const details = `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'PRN'}`.trim();
+        const details = `${formatFrequency(schedule)} ${getScheduleTimes(schedule).join(', ') || 'as needed'}`.trim();
         return `
             <label class="summary-option-row">
                 <input type="checkbox" name="summaryScheduleIds" value="${escapeHtml(schedule.id)}" checked onchange="refreshMedicationSummaryPreview('${escapeHtml(member.id)}')">
@@ -21809,15 +22325,54 @@ function memberScheduleReportBody(member, startDate, endDate) {
         ${sections.join('')}`;
 }
 
+async function chooseMemberSchedulePdfRange(member, startDate, endDate) {
+    const columns = ['Given', 'Time', 'Medication', 'Strength', 'Dose', 'Qty', 'Instructions', 'Comments'];
+    const validate = body => {
+        const { from, through, schedulePdfColumns } = collectNamedInputs(body);
+        const length = daysBetween(through, from);
+        const error = !Number.isFinite(length) || length < 0 ? 'Choose a start date and an end date on or after it.'
+            : length > 365 ? 'Choose at most 366 days per report.'
+            : !schedulePdfColumns?.length ? 'Select at least one column.' : '';
+        body.querySelector('[data-schedule-pdf-error]').textContent = error;
+        if (error) return null;
+        const report = memberScheduleReportBody(member, from, through);
+        return schedulePdfColumns.length === columns.length ? report : filterReportTableColumns(report, new Set(schedulePdfColumns));
+    };
+    const dialog = showActionModal('Medication Schedule PDF', `
+        <div data-action-modal-size="wide" class="schedule-pdf-range-dialog">
+            <fieldset><legend>Date Range</legend>
+                <div class="schedule-pdf-range-fields">
+                    <label>From<input name="from" type="date" value="${escapeHtml(startDate || localDateKey())}"></label>
+                    <label>Through<input name="through" type="date" value="${escapeHtml(endDate || startDate || localDateKey())}"></label>
+                </div>
+                <details class="schedule-pdf-columns"><summary>Columns</summary>
+                    <div class="schedule-pdf-range-fields">${columns.map((column, index) => `
+                        <div class="schedule-pdf-column"><input id="schedule-pdf-column-${index}" type="checkbox" name="schedulePdfColumns" value="${escapeHtml(column)}" checked>
+                            <label for="schedule-pdf-column-${index}">${escapeHtml(column)}</label></div>`).join('')}</div>
+                </details>
+                <div data-schedule-pdf-error class="inline-error" role="alert"></div>
+            </fieldset>
+            <fieldset><legend>Built-in Preview</legend><div class="summary-report-preview" data-schedule-pdf-preview></div></fieldset>
+        </div>
+    `, 'Generate PDF', body => validate(body) || false);
+    const body = document.getElementById('action-modal-body');
+    const preview = body.querySelector('[data-schedule-pdf-preview]');
+    const refresh = () => { preview.innerHTML = validate(body) || ''; };
+    body.querySelectorAll('input').forEach(input => input.addEventListener('change', refresh));
+    refresh();
+    return dialog;
+}
+
 window.generateMemberSchedulePdfReport = async function(memberId = currentEditingMemberId, startDate = localDateKey(), endDate = localDateKey()) {
     const member = db.family.find(m => m.id === memberId);
     if (!member) return void appAlert("Open a saved member profile before generating a schedule PDF.");
-    if (!startDate || !endDate || endDate < startDate) return void appAlert("Enter a valid schedule date range.");
-
+    const body = await chooseMemberSchedulePdfRange(member, startDate, endDate);
+    if (!body) return;
     await saveReportPdf(
         `Medication Schedule - ${member.firstName} ${member.lastName}`,
-        memberScheduleReportBody(member, startDate, endDate),
-        `Medication_Schedule_${member.lastName}_${member.firstName}`
+        body,
+        `Medication_Schedule_${member.lastName}_${member.firstName}`,
+        { preview: false }
     );
 };
 
@@ -22090,6 +22645,13 @@ window.updateSchedStrength = function() {
 
         // Update units display based on the first match
         if (unitsDisp) unitsDisp.innerText = matches[0].units;
+        const desiredDoseInput = document.getElementById('sched-liquid-dose');
+        const doseQtyInput = document.getElementById('sched-dose-qty');
+        if (desiredDoseInput && desiredDoseInput.dataset.medId !== matches[0].id) {
+            desiredDoseInput.dataset.medId = matches[0].id;
+            desiredDoseInput.value = '';
+            if (doseQtyInput) doseQtyInput.value = '';
+        }
         const prescriberSelect = document.getElementById('sched-prescriber');
         if (prescriberSelect && !prescriberSelect.value && matches[0].prescriberId) prescriberSelect.value = matches[0].prescriberId;
         input.style.backgroundColor = "#e0ffe0";
@@ -22324,13 +22886,16 @@ function buildScheduleFromEntry(id = `pending-${Date.now()}-${Math.random().toSt
     const startDate = selectedTimingFreq === 'QOD'
         ? (document.getElementById('qod-start-date')?.value || document.getElementById('sched-start').value)
         : document.getElementById('sched-start').value;
-    const rawEndDate = document.getElementById('sched-end').value || "Ongoing";
+    const duration = readMedicationDuration(document.getElementById('sched-duration'));
+    const rawEndDate = duration.mode === 'range' ? document.getElementById('sched-end').value || 'Ongoing' : 'Ongoing';
 
     const indication = document.getElementById('sched-indication')?.value.trim() || '';
     const instructions = document.getElementById('sched-instructions').value;
 
     if (!member) return void appAlert("Select a family member first.");
     if (!med || !startDate) return void appAlert("Select medication name, strength, and start date!");
+    const doseQty = document.getElementById('sched-dose-qty').valueAsNumber;
+    if (!Number.isFinite(doseQty) || doseQty <= 0) return void appAlert('Enter a dose quantity greater than zero.');
     if (!medicationAssignedToMember(med, memberId)) {
         return void appAlert(`${med.name} is not assigned to ${memberDisplayName(member)}. Open the medication profile in Inventory to assign it first.`);
     }
@@ -22365,7 +22930,7 @@ function buildScheduleFromEntry(id = `pending-${Date.now()}-${Math.random().toSt
         id,
         memberId,
         medId: med.id,
-        doseQty: document.getElementById('sched-dose-qty').value,
+        doseQty,
         prescriberId: document.getElementById('sched-prescriber')?.value || med.prescriberId || '',
         freq: frequencyDetails.freq,
         startDate,
@@ -22397,9 +22962,11 @@ function buildScheduleFromEntry(id = `pending-${Date.now()}-${Math.random().toSt
         reorderSourceId: scheduleReorderSourceId || '',
         includeTodayTime: document.getElementById('sched-include-today-time')?.value || '',
         startTime: frequencyDetails.startTime || frequencyDetails.times[0] || "",
-        isOneTime: frequencyDetails.timingFreq === 'ONCE' || (startDate === endDate && endDate !== "Ongoing")
+        isOneTime: frequencyDetails.timingFreq === 'ONCE'
     };
     normalizeNewScheduleStart(schedule, document.getElementById('sched-start-behavior')?.value || 'remaining');
+    const courseError = applyScheduleCourse(schedule, duration.mode, duration.count);
+    if (courseError) return void appAlert(courseError, 'Medication duration');
     if (linkMode === 'together') {
         const allChoices = [...db.schedules, ...pendingScheduleOrders];
         const mismatchedTarget = linkTargetIds
@@ -22417,12 +22984,17 @@ function clearScheduleEntryFields() {
     document.getElementById('med-search-input').value = '';
     document.getElementById('sched-freq').value = 'QD';
     document.getElementById('sched-start').value = '';
-    document.getElementById('sched-end').value = '';
+    setStaticMedicationDuration('sched');
     const startBehavior = document.getElementById('sched-start-behavior');
     if (startBehavior) startBehavior.value = 'remaining';
     const includeTodayTime = document.getElementById('sched-include-today-time');
     if (includeTodayTime) includeTodayTime.value = '';
     document.getElementById('sched-dose-qty').value = '';
+    const liquidDose = document.getElementById('sched-liquid-dose');
+    if (liquidDose) {
+        liquidDose.value = '';
+        liquidDose.dataset.medId = '';
+    }
     document.getElementById('sched-calculated-dose').value = '';
     const indication = document.getElementById('sched-indication');
     if (indication) indication.value = '';
@@ -22552,6 +23124,23 @@ function scheduleSafetyWarnings(schedule) {
     if (expiry && expiry < today) warnings.push(`${med.name} is expired (${med.expiry}).`);
     if (parseAmount(med.stock, 0) <= parseAmount(med.minThreshold, 0)) warnings.push(`${med.name} is at or below the low-stock alert quantity.`);
     if (!medicationAssignedToMember(med, member.id)) warnings.push(`${med.name} is not assigned to ${memberDisplayName(member)}.`);
+    if (medicationDoseLimitScope(med) === 'acetaminophen') {
+        const first = [schedule.startDate || localDateKey(), localDateKey()].sort().pop();
+        const end = value => !value || value === 'Ongoing' ? '9999-12-31' : value;
+        const overlaps = new Set();
+        for (const other of [...db.schedules, ...pendingScheduleOrders]) {
+            if (other.memberId !== member.id || other.id === schedule.id || other.id === schedule.modifySourceId ||
+                other.medId === med.id || (schedule.freq !== 'PRN' && other.freq !== 'PRN') ||
+                isScheduleArchived(other) || isSchedulePendingProfileDiscontinue(other) ||
+                end(other.endDate) < first || (other.startDate && other.startDate > end(schedule.endDate)) ||
+                first > end(schedule.endDate)) continue;
+            const otherMed = db.inventory.find(item => item.id === other.medId);
+            if (otherMed && medicationDoseLimitScope(otherMed) === 'acetaminophen') overlaps.add(otherMed.name);
+        }
+        if (overlaps.size) {
+            warnings.push(`${med.name} overlaps with other acetaminophen products while an as-needed schedule is active: ${[...overlaps].sort().join(', ')}. Acetaminophen amounts from all products count together.`);
+        }
+    }
     if (schedule.freq !== 'PRN') {
         const totalNeeded = getScheduleInstancesInRange(schedule, schedule.startDate, schedule.endDate === 'Ongoing' ? addDaysKey(localDateKey(), 30) : schedule.endDate)
             .length * parseAmount(schedule.doseQty, 0);
@@ -22569,7 +23158,8 @@ function scheduleSafetyWarnings(schedule) {
 
 async function confirmScheduleSafetyWarnings(schedule) {
     const warnings = scheduleSafetyWarnings(schedule);
-    if (warnings.length === 0 || schedule.safetyOverride?.comment) return true;
+    const acknowledged = schedule.safetyOverride?.comment ? (schedule.safetyOverride.warnings || []) : [];
+    if (warnings.every(warning => acknowledged.includes(warning))) return true;
     const result = await showActionModal('Medication Scheduling Warning', `
         <div class="safety-warning-modal">
             <div class="safety-warning-title">Review before scheduling</div>
@@ -22652,10 +23242,16 @@ function loadScheduleIntoScheduleEntry(order, { reorder = false } = {}) {
     updateSchedStrength();
     document.getElementById('sched-strength-display').value = order.medId;
     document.getElementById('sched-dose-qty').value = order.doseQty || '';
+    const liquidDose = document.getElementById('sched-liquid-dose');
+    if (liquidDose) {
+        const calculated = liquidDoseForVolume(med, parseAmount(order.doseQty, NaN));
+        liquidDose.dataset.medId = order.medId || '';
+        liquidDose.value = Number.isFinite(calculated) ? formatAmount(calculated) : '';
+    }
     document.getElementById('sched-prescriber').value = order.prescriberId || med?.prescriberId || '';
     document.getElementById('sched-freq').value = order.freq || 'QD';
     document.getElementById('sched-start').value = order.startDate || '';
-    document.getElementById('sched-end').value = order.endDate === 'Ongoing' ? '' : (order.endDate || '');
+    setStaticMedicationDuration('sched', order);
     const indication = document.getElementById('sched-indication');
     if (indication) indication.value = order.indication || '';
     document.getElementById('sched-instructions').value = order.instructions || '';
@@ -22936,10 +23532,15 @@ function applyScheduleDraftToExisting(draft, target) {
         prnScheduleFreq: draft.prnScheduleFreq || '',
         startDate: draft.startDate,
         endDate: draft.freq === 'ONCE' ? draft.startDate : (draft.endDate || 'Ongoing'),
+        durationMode: draft.durationMode || 'range',
+        durationCount: draft.durationCount || null,
+        durationEndTime: draft.durationEndTime || '',
         indication: draft.indication || '',
         instructions: draft.instructions || '',
         qodStart: draft.qodStart || '',
         times: draft.times || [],
+        firstDayTimes: draft.firstDayTimes,
+        includeTodayTime: draft.includeTodayTime || '',
         customTimesByWeekday: draft.customTimesByWeekday || {},
         customScheduleSameTimes: draft.customScheduleSameTimes === true,
         intervalHours: draft.intervalHours || null,
@@ -22950,7 +23551,7 @@ function applyScheduleDraftToExisting(draft, target) {
         prnMaxDoses: draft.prnMaxDoses || null,
         prnWindowHours: draft.prnWindowHours || 24,
         startTime: draft.startTime || (draft.times || [])[0] || '',
-        isOneTime: draft.isOneTime || draft.freq === 'ONCE',
+        isOneTime: draft.freq === 'ONCE',
         linkGroup: draft.linkGroup || '',
         linkMode: draft.linkMode || '',
         linkTargetIds: draft.linkTargetIds || [],
@@ -23058,6 +23659,7 @@ async function previewModifiedMedicationLabels(memberId, entries, startDate, end
         if (!med) return;
         scheduleIds.add(schedule.id);
         getScheduleInstancesInRange(schedule, startDate, endDate)
+            .filter(instance => scheduleInstanceCanBePrepacked(schedule, instance))
             .forEach(instance => rows.push({ schedule, med, instance }));
     });
     if (!rows.length) {
@@ -23126,7 +23728,7 @@ async function promptReprintLabelsForModifiedSchedules(modified = []) {
 async function commitPendingScheduleOrderIds(selectedIds, { silent = false } = {}) {
     if (selectedIds.length === 0) {
         await appAlert('Check at least one pending medication to approve.');
-        return;
+        return false;
     }
     const selectedSet = new Set(selectedIds);
     const linkedBatchIds = new Set(pendingScheduleOrders
@@ -23135,18 +23737,43 @@ async function commitPendingScheduleOrderIds(selectedIds, { silent = false } = {
     pendingScheduleOrders.forEach(order => {
         if (order.linkedChangeSetId && linkedBatchIds.has(order.linkedChangeSetId)) selectedSet.add(order.id);
     });
+    const pendingIds = new Set(pendingScheduleOrders.map(order => order.id));
+    for (const id of selectedSet) {
+        const draft = pendingScheduleOrders.find(order => order.id === id);
+        scheduleLinkRules(draft).filter(rule => rule.mode === 'followed-by' && rule.direction === 'before' && pendingIds.has(rule.targetId))
+            .forEach(rule => selectedSet.add(rule.targetId));
+    }
     selectedIds = [...selectedSet];
-    const selected = pendingScheduleOrders.filter(order => selectedIds.includes(order.id));
+    let selected = pendingScheduleOrders.filter(order => selectedIds.includes(order.id));
+    const draftIds = new Map(selected.filter(order => order.modifySourceId).map(order => [order.id, order.modifySourceId]));
+    const staged = new Map(selected.map(order => {
+        const id = draftIds.get(order.id) || order.id;
+        const original = db.schedules.find(schedule => schedule.id === id);
+        const mapped = remappedScheduleLinkState(order, draftIds);
+        const rowRules = scheduleLinkRules(order).filter(rule => rule.targetRowId && !rule.targetId);
+        return [id, { ...original, ...order, id, ...mapped, linkRules: [...mapped.linkRules, ...rowRules] }];
+    }));
+    const current = db.schedules.filter(schedule => !isSchedulePendingProfileDiscontinue(schedule) && !staged.has(schedule.id));
+    const sequence = followedByTimingPlan([...current, ...staged.values()], [...staged.keys()]);
+    if (!await confirmFollowedByTimingPlan(sequence)) return false;
+    const timingChanges = new Map(sequence.changes.map(change => [change.after.id, change]));
+    selected = selected.map(order => {
+        const change = timingChanges.get(draftIds.get(order.id) || order.id);
+        if (!change) return order;
+        const copy = { ...order };
+        applyFollowedByTimingChange(copy, change);
+        return copy;
+    });
     for (const order of selected) {
         const allowed = await confirmAllergyOverrideForSchedule(order);
-        if (!allowed) return;
+        if (!allowed) return false;
         const safetyAllowed = await confirmScheduleSafetyWarnings(order);
-        if (!safetyAllowed) return;
+        if (!safetyAllowed) return false;
     }
     const modifiedSchedules = [];
     const createOrders = selected.filter(order => !order.modifySourceId);
     const modifyOrders = selected.filter(order => order.modifySourceId);
-    const idMap = new Map(createOrders.map(order => [order.id, Date.now().toString() + Math.random().toString(16).slice(2)]));
+    const idMap = new Map([...draftIds, ...createOrders.map(order => [order.id, Date.now().toString() + Math.random().toString(16).slice(2)])]);
     for (const order of modifyOrders) {
         const target = db.schedules.find(schedule => schedule.id === order.modifySourceId);
         if (!target) continue;
@@ -23175,7 +23802,7 @@ async function commitPendingScheduleOrderIds(selectedIds, { silent = false } = {
         linkedSchedulesUpdated.forEach(entry => createCareRemindersForSchedule(entry.schedule));
         const med = db.inventory.find(item => item.id === target.medId);
         const member = db.family.find(item => item.id === target.memberId);
-        addAudit(target.orderSetId ? 'Regimen medication modified' : 'Medication modified', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(target)} ${getScheduleTimes(target).join(', ') || 'PRN'}`, {
+        addAudit(target.orderSetId ? 'Regimen medication modified' : 'Medication modified', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(target)} ${getScheduleTimes(target).join(', ') || 'as needed'}`, {
             scheduleId: target.id,
             medId: target.medId,
             memberId: target.memberId,
@@ -23199,13 +23826,26 @@ async function commitPendingScheduleOrderIds(selectedIds, { silent = false } = {
         createCareRemindersForSchedule(finalOrder);
         const med = db.inventory.find(item => item.id === order.medId);
         const member = db.family.find(item => item.id === order.memberId);
-        addAudit(order.reorderSourceId ? 'Medication reordered' : 'Medication scheduled', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(order)} ${getScheduleTimes(order).join(', ') || 'PRN'}`, {
+        addAudit(order.reorderSourceId ? 'Medication reordered' : 'Medication scheduled', med?.name || 'Medication', `${member ? memberDisplayName(member) : 'Unknown member'} | ${formatFrequency(order)} ${getScheduleTimes(order).join(', ') || 'as needed'}`, {
             scheduleId: newId,
             medId: order.medId,
             memberId: order.memberId,
             sourceScheduleId: order.reorderSourceId || ''
         });
     });
+    for (const change of sequence.changes) {
+        if (staged.has(change.after.id)) continue;
+        const target = db.schedules.find(schedule => schedule.id === change.after.id);
+        if (!target) continue;
+        const before = cloneScheduleSnapshot(target);
+        applyFollowedByTimingChange(target, change);
+        applyScheduleDraftToOrderSetItem({ ...target, modifySourceId: target.id }, target, before);
+        createCareRemindersForSchedule(target);
+        addAudit('Linked medication timing modified', change.name, `Followed by: starts ${change.next.date} ${change.next.time}`, {
+            scheduleId: target.id, memberId: target.memberId, medId: target.medId
+        });
+        modifiedSchedules.push({ schedule: target, before });
+    }
     pendingScheduleOrders = pendingScheduleOrders.filter(order => !selectedIds.includes(order.id));
     await sync();
     renderPendingScheduleOrders();
@@ -23213,6 +23853,7 @@ async function commitPendingScheduleOrderIds(selectedIds, { silent = false } = {
     refreshOpenMemberMedicationViews(currentEditingMemberId);
     if (modifiedSchedules.length) await promptReprintLabelsForModifiedSchedules(modifiedSchedules);
     if (!silent) await appAlert(`${selected.length} medication change${selected.length === 1 ? '' : 's'} approved.`, 'Medications Scheduled');
+    return true;
 }
 
 window.finalizePendingScheduleOrders = async function() {
@@ -23493,15 +24134,15 @@ window.updateProfileRegimenDurationPreview = function(body = document.querySelec
     const source = db.orderSets.find(set => set.id === body.querySelector('[name="templateId"]')?.value);
     const memberId = body.querySelector('[name="memberId"]')?.value || currentEditingMemberId || '';
     const startDate = body.querySelector('[name="startDate"]')?.value || localDateKey();
-    const mode = body.querySelector('[name="durationMode"]')?.value || 'range';
-    const count = Math.max(1, parseInt(body.querySelector('[name="durationCount"]')?.value, 10) || 1);
-    let endDate = body.querySelector('[name="endDate"]')?.value || 'Ongoing';
-    if (mode === 'days') endDate = addDaysKey(startDate, count - 1);
-    if (mode === 'doses' && source) endDate = regimenEndDateForDoseCount(source, memberId, startDate, count);
-    const invalid = endDate !== 'Ongoing' && endDate < startDate;
-    preview.classList.toggle('invalid', invalid);
-    preview.innerHTML = invalid
-        ? '<strong>Check dates:</strong> the regimen end date is before its start date.'
+    const { durationMode: mode, durationCount: count, endDate, error } = regimenAssignmentDuration(source, {
+        startDate,
+        durationMode: body.querySelector('[name="durationMode"]')?.value,
+        durationCount: body.querySelector('[name="durationCount"]')?.value,
+        endDate: body.querySelector('[name="endDate"]')?.value
+    }, memberId, startDate);
+    preview.classList.toggle('invalid', Boolean(error));
+    preview.innerHTML = error
+        ? escapeHtml(error)
         : mode === 'range'
             ? `<strong>Date range:</strong> ${escapeHtml(compactScheduleDateLabel(startDate))} ${endDate === 'Ongoing' ? 'until stopped' : `through ${escapeHtml(compactScheduleDateLabel(endDate))}`}`
             : mode === 'days'
@@ -23510,25 +24151,74 @@ window.updateProfileRegimenDurationPreview = function(body = document.querySelec
 };
 
 function regimenEndDateForDoseCount(source, memberId, startDate, doseCount) {
-    const count = Math.max(1, parseInt(doseCount, 10) || 1);
+    const count = Number(doseCount);
+    if (!validRegimenDurationCount(count)) return '';
     const preview = buildAssignedOrderSetFromTemplate(source, memberId, startDate, 'Ongoing');
+    preview.durationMode = 'range';
     const schedules = (preview.items || [])
         .map((item, index) => orderSetItemToSchedule(preview, item, index))
         .filter(schedule => schedule.freq !== 'PRN');
-    if (!schedules.length) return startDate;
+    if (!schedules.length) return '';
     let latestDate = startDate;
     for (const schedule of schedules) {
-        let found = 0;
-        let cursor = parseLocal(startDate);
-        for (let day = 0; cursor && day < 1826 && found < count; day += 1) {
-            const date = localDateKey(cursor);
-            found += getScheduleInstancesForDate(schedule, date).length;
-            if (found >= count && date > latestDate) latestDate = date;
-            cursor.setDate(cursor.getDate() + 1);
-        }
+        if (applyRegimenMedicationCourse(schedule, count)) return '';
+        if (schedule.endDate > latestDate) latestDate = schedule.endDate;
     }
     return latestDate;
 }
+
+async function validateRegimenMedicationCourses(schedules, set) {
+    const invalid = schedules.find(schedule => schedule.durationError || schedule.startDate < set.startDate ||
+        (set.endDate !== 'Ongoing' && schedule.startDate > set.endDate) ||
+        (schedule.endDate !== 'Ongoing' && schedule.startDate > schedule.endDate));
+    if (!invalid) return true;
+    const name = db.inventory.find(med => med.id === invalid.medId)?.name || 'A regimen medication';
+    await appAlert(`${name}: ${invalid.durationError || 'The medication starts outside the regimen dates.'}`);
+    return false;
+}
+
+function regimenAssignmentDuration(source, fields, memberId, startDate) {
+    const durationMode = fields.durationMode || 'range';
+    const durationCount = durationMode === 'range' ? null : Number(fields.durationCount);
+    if (durationCount !== null && !validRegimenDurationCount(durationCount)) return { error: `Enter a whole number from 1 to ${maximumCourseCount}.` };
+    let endDate = fields.endDate || 'Ongoing';
+    if (durationMode === 'days') endDate = addDaysKey(startDate, durationCount - 1);
+    if (durationMode === 'doses') {
+        endDate = source && regimenEndDateForDoseCount(source, memberId, startDate, durationCount);
+        if (!endDate) return { error: 'The dose count does not fit this regimen. Check its scheduled medications and therapy dates.' };
+    }
+    if (durationMode === 'range' && fields.startDate < startDate && endDate !== 'Ongoing') {
+        endDate = addDaysKey(startDate, Math.max(0, daysBetween(endDate, fields.startDate)));
+    }
+    if (endDate !== 'Ongoing' && endDate < startDate) return { error: 'Regimen end date cannot be before its start date.' };
+    return { durationMode, durationCount, endDate };
+}
+
+function regimenAssignmentDurationHtml(source) {
+    const mode = source?.durationMode || 'range';
+    return `<div class="profile-modal-date-grid">
+        <label>Start<input name="startDate" type="date" value="${escapeHtml(source?.startDate || localDateKey())}" onchange="updateProfileRegimenDurationPreview()"></label>
+        <label>Duration<select name="durationMode" onchange="toggleProfileRegimenDurationFields(this)">
+            <option value="range" ${mode === 'range' ? 'selected' : ''}>Calendar date range</option>
+            <option value="days" ${mode === 'days' ? 'selected' : ''}>Number of days</option>
+            <option value="doses" ${mode === 'doses' ? 'selected' : ''}>Number of doses</option>
+        </select></label>
+        <label data-regimen-end-date>End (optional)<input name="endDate" type="date" value="${source?.endDate === 'Ongoing' ? '' : escapeHtml(source?.endDate || '')}" onchange="updateProfileRegimenDurationPreview()"></label>
+        <label data-regimen-duration-count style="display:none;">For<input name="durationCount" type="number" min="1" max="${maximumCourseCount}" step="1" value="${escapeHtml(source?.durationCount || 7)}" oninput="updateProfileRegimenDurationPreview()"><span data-regimen-duration-suffix>calendar days</span></label>
+    </div><div data-regimen-duration-preview class="regimen-duration-result" aria-live="polite"></div>`;
+}
+
+window.selectProfileRegimenTemplate = function(select) {
+    const body = select.closest('.profile-regimen-stage-modal');
+    const source = db.orderSets.find(set => set.id === select.value);
+    const duration = body.querySelector('[name="durationMode"]');
+    duration.value = source?.durationMode || 'range';
+    body.querySelector('[name="durationCount"]').value = source?.durationCount || 7;
+    const startDate = body.querySelector('[name="startDate"]').value;
+    body.querySelector('[name="endDate"]').value = source?.startDate && source.endDate && source.endDate !== 'Ongoing' && startDate
+        ? addDaysKey(startDate, Math.max(0, daysBetween(source.endDate, source.startDate))) : '';
+    window.toggleProfileRegimenDurationFields(duration);
+};
 
 window.openProfileRegimenAssignment = async function(memberId = currentEditingMemberId) {
     if (!memberId) return;
@@ -23548,23 +24238,13 @@ window.openProfileRegimenAssignment = async function(memberId = currentEditingMe
             <input type="hidden" name="memberId" value="${escapeHtml(memberId)}">
             <div class="form-help">Choose a reusable regimen and review it with this member's medication changes before approving.</div>
             <label>Regimen
-                <select name="templateId" onchange="updateProfileRegimenDurationPreview()">${reusableRegimenOptionsHtml()}</select>
+                <select name="templateId" onchange="selectProfileRegimenTemplate(this)">${reusableRegimenOptionsHtml()}</select>
             </label>
-            <div class="profile-modal-date-grid">
-                <label>Start<input name="startDate" type="date" value="${escapeHtml(localDateKey())}" onchange="updateProfileRegimenDurationPreview()"></label>
-                <label>Duration<select name="durationMode" onchange="toggleProfileRegimenDurationFields(this)">
-                    <option value="range">Calendar date range</option>
-                    <option value="days">Number of days</option>
-                    <option value="doses">Number of doses</option>
-                </select></label>
-                <label data-regimen-end-date>End<input name="endDate" type="date" onchange="updateProfileRegimenDurationPreview()"></label>
-                <label data-regimen-duration-count style="display:none;">For<input name="durationCount" type="number" min="1" step="1" value="7" oninput="updateProfileRegimenDurationPreview()"><span data-regimen-duration-suffix>calendar days</span></label>
-            </div>
-            <div data-regimen-duration-preview class="regimen-duration-result" aria-live="polite"></div>
+            ${regimenAssignmentDurationHtml()}
             <button type="button" class="open-regimen-builder-button" onclick="document.getElementById('action-modal-cancel')?.click(); setTimeout(() => switchTab('order-sets'), 0)">Open Regimen Builder</button>
         </div>
     `, 'Stage Regimen');
-    window.updateProfileRegimenDurationPreview();
+    window.selectProfileRegimenTemplate(document.querySelector('.profile-regimen-stage-modal [name="templateId"]'));
     const result = await modalPromise;
     if (!result) return;
     const source = db.orderSets.find(set => set.id === result.templateId);
@@ -23573,26 +24253,15 @@ window.openProfileRegimenAssignment = async function(memberId = currentEditingMe
         return;
     }
     const effectiveStartDate = result.startDate < localDateKey() ? localDateKey() : result.startDate;
-    let endDate = result.endDate || 'Ongoing';
-    const durationCount = Math.max(1, parseInt(result.durationCount, 10) || 1);
-    if (result.durationMode === 'days') endDate = addDaysKey(effectiveStartDate, durationCount - 1);
-    if (result.durationMode === 'doses') endDate = regimenEndDateForDoseCount(source, memberId, effectiveStartDate, durationCount);
-    if (result.durationMode === 'range' && result.startDate < effectiveStartDate && endDate !== 'Ongoing') {
-        endDate = addDaysKey(effectiveStartDate, Math.max(0, daysBetween(endDate, result.startDate)));
-    }
-    if (endDate !== 'Ongoing' && endDate < effectiveStartDate) {
-        await appAlert('Regimen end date cannot be before its start date.');
-        return;
-    }
+    const duration = regimenAssignmentDuration(source, result, memberId, effectiveStartDate);
+    if (duration.error) return appAlert(duration.error);
     pendingProfileScheduleActions.push({
         id: `profile_action_${Date.now()}_${Math.random().toString(16).slice(2)}`,
         type: 'assignRegimen',
         memberId,
         templateId: source.id,
         startDate: effectiveStartDate,
-        endDate,
-        durationMode: result.durationMode || 'range',
-        durationCount: result.durationMode === 'range' ? null : durationCount,
+        ...duration,
         snapshot: { ...source, items: (source.items || []).map(item => ({ ...item })) }
     });
     renderMemberOrderWorklist(memberId);
@@ -23642,7 +24311,7 @@ window.openProfileMonitoringComposer = async function(memberId = currentEditingM
     setTimeout(() => renderProfileMonitoringModalTimes(), 0);
     const result = await showActionModal('Add Monitoring Parameter to Pending Changes', `
         <div data-action-modal-size="medium" class="profile-monitoring-stage-modal">
-            <div class="form-help">Stage a monitoring check such as BP, blood sugar, weight, INR, medication level, or a custom reminder. It will be created only after Approve Changes.</div>
+            <div class="form-help">Stage a monitoring check such as blood pressure, blood sugar, weight, a blood clotting test, a medication level, or a custom reminder. It will be created only after Approve Changes.</div>
             <label>Parameter
                 <select name="type">${monitoringParameterProfileOptionsHtml(memberId)}</select>
             </label>
@@ -23754,10 +24423,30 @@ window.approveMemberScheduleChanges = async function(memberId = currentEditingMe
         await appAlert('No medication changes are pending.');
         return;
     }
-    const labelImpacts = [];
-    if (selectedIds.length) {
-        await commitPendingScheduleOrderIds(selectedIds, { silent: true });
+    const preparedAssignments = [];
+    for (const action of regimenAssignments) {
+        const source = db.orderSets.find(set => set.id === action.templateId) || action.snapshot;
+        if (!source) continue;
+        const duration = regimenAssignmentDuration(source, action, memberId, action.startDate || localDateKey());
+        if (duration.error) return appAlert(duration.error);
+        const set = { ...buildAssignedOrderSetFromTemplate(source, memberId, action.startDate || localDateKey(), duration.endDate), ...duration };
+        const schedules = set.items.map((item, index) => orderSetItemToSchedule(set, item, index));
+        if (!await validateRegimenMedicationCourses(schedules, set)) return;
+        const invalidAnchor = schedules.some(schedule => schedule.endDate !== 'Ongoing' && schedule.startDate > schedule.endDate) ||
+            set.items.some(item => {
+                if (!['QW', 'Monthly'].includes(scheduleTimingFrequency(item) || item.freq) || !item.anchorDate) return false;
+                const window = orderSetItemDateWindow(item, set.startDate, set.endDate);
+                return item.anchorDate < window.startDate || (window.endDate !== 'Ongoing' && item.anchorDate > window.endDate);
+            });
+        if (invalidAnchor) {
+            await appAlert(`The assigned date range is too short for ${source.name || 'this regimen'}. Extend the end date or edit the regimen.`);
+            return;
+        }
+        if (!await alignRegimenSequence(schedules, set)) return;
+        preparedAssignments.push({ set, schedules });
     }
+    const labelImpacts = [];
+    if (selectedIds.length && !await commitPendingScheduleOrderIds(selectedIds, { silent: true })) return;
     discontinues.forEach(action => {
         const ids = uniqueValues([action.scheduleId, ...(action.linkedScheduleIds || [])]);
         ids.forEach(scheduleId => {
@@ -23777,26 +24466,11 @@ window.approveMemberScheduleChanges = async function(memberId = currentEditingMe
             labelImpacts.push({ schedule: item, before });
         });
     });
-    for (const action of regimenAssignments) {
-        const source = db.orderSets.find(set => set.id === action.templateId) || action.snapshot;
-        if (!source) continue;
-        const assignedSet = buildAssignedOrderSetFromTemplate(source, memberId, action.startDate || localDateKey(), action.endDate || 'Ongoing');
-        const invalidAnchor = assignedSet.items.find(item =>
-            ['QW', 'Monthly'].includes(scheduleTimingFrequency(item) || item.freq) &&
-            item.anchorDate &&
-            (() => {
-                const window = orderSetItemDateWindow(item, assignedSet.startDate, assignedSet.endDate);
-                return item.anchorDate < window.startDate || (window.endDate !== 'Ongoing' && item.anchorDate > window.endDate);
-            })()
-        );
-        if (invalidAnchor) {
-            await appAlert(`The assigned date range is too short for ${source.name || 'this regimen'}. Extend the end date or edit the regimen.`);
-            return;
-        }
-        db.orderSets.push(assignedSet);
-        db.schedules.push(...assignedSet.items.map((item, index) => orderSetItemToSchedule(assignedSet, item, index)));
-        createCareRemindersForOrderSet(assignedSet);
-        addAudit('Regimen assigned', source.name || 'Regimen', `Assigned from member profile medication changes`, { memberId, orderSetId: assignedSet.id });
+    for (const { set, schedules } of preparedAssignments) {
+        db.orderSets.push(set);
+        db.schedules.push(...schedules);
+        createCareRemindersForOrderSet(set);
+        addAudit('Regimen assigned', set.name || 'Regimen', 'Assigned from member profile medication changes', { memberId, orderSetId: set.id });
     }
     if (monitoringAdds.length) {
         ensureCareReminderStore();
@@ -23952,13 +24626,34 @@ window.updateProfileScheduleComposer = function() {
     const unit = body.querySelector('[data-profile-schedule-unit]');
     const dosePreview = body.querySelector('[data-profile-schedule-dose]');
     const medPreview = body.querySelector('[data-profile-schedule-med-preview]');
+    const qtyInput = body.querySelector('[name="doseQty"]');
+    const qtyLabel = body.querySelector('[data-profile-dose-qty-label]');
+    const desiredWrap = body.querySelector('[data-profile-liquid-dose]');
+    const desiredInput = body.querySelector('[name="desiredDose"]');
+    const desiredUnit = body.querySelector('[data-profile-liquid-dose-unit]');
     if (strength) {
         strength.innerHTML = med
             ? `<span class="profile-schedule-selected-name">${escapeHtml(med.name || 'Medication')}</span><span class="profile-schedule-selected-strength">${escapeHtml(formatMedStrength(med) || 'No strength entered')}</span>`
             : '<span class="profile-schedule-selected-name">Choose medication</span><span class="profile-schedule-selected-strength">Search by name, strength, or inventory details.</span>';
     }
-    if (unit) unit.textContent = med ? (med.administrationUnit || med.formulation || 'unit(s)') : 'unit(s)';
-    const qty = parseAmount(body.querySelector('[name="doseQty"]')?.value, NaN);
+    const liquidSpec = simpleLiquidDoseSpec(med);
+    if (desiredWrap) desiredWrap.style.display = liquidSpec ? 'flex' : 'none';
+    if (qtyInput) qtyInput.readOnly = !!liquidSpec;
+    if (qtyLabel) qtyLabel.firstChild.textContent = liquidSpec ? 'Calculated Volume' : 'Dose Qty';
+    if (unit) unit.textContent = liquidSpec?.volumeUnit || (med ? (med.administrationUnit || med.formulation || 'unit(s)') : 'unit(s)');
+    if (desiredUnit) desiredUnit.textContent = liquidSpec?.doseUnit || '';
+    if (liquidSpec && desiredInput && desiredInput.dataset.medId !== med.id) {
+        desiredInput.dataset.medId = med.id;
+        const existingVolume = parseAmount(qtyInput?.value, NaN);
+        const existingDose = liquidDoseForVolume(med, existingVolume);
+        desiredInput.value = Number.isFinite(existingDose) ? formatAmount(existingDose) : '';
+    }
+    if (liquidSpec) {
+        const desiredDose = parseAmount(desiredInput?.value, NaN);
+        const volume = liquidVolumeForDose(med, desiredDose);
+        if (qtyInput) qtyInput.value = Number.isFinite(volume) ? formatAmount(volume) : '';
+    }
+    const qty = parseAmount(qtyInput?.value, NaN);
     if (dosePreview) dosePreview.value = med && Number.isFinite(qty) ? formatPrescribedDose(med, qty) : '';
     if (medPreview) medPreview.innerHTML = profileScheduleMedicationPreviewHtml(med, Number.isFinite(qty) ? qty : '');
 };
@@ -23967,6 +24662,10 @@ function profileScheduleStartPreviewDraft(body) {
     const freq = body?.querySelector('[name="freq"]')?.value || '';
     const startDate = body?.querySelector('[name="startDate"]')?.value || '';
     const times = Array.from(body?.querySelectorAll('input[name="time"]') || []).map(input => input.value).filter(Boolean);
+    const customTimesByWeekday = {};
+    body?.querySelectorAll('[name="customDay"]:checked').forEach(input => {
+        customTimesByWeekday[input.value] = [...body.querySelectorAll(`[data-custom-time="${input.value}"]`)].map(time => time.value).filter(Boolean);
+    });
     return {
         id: 'profile-start-preview',
         freq,
@@ -23976,7 +24675,11 @@ function profileScheduleStartPreviewDraft(body) {
         times,
         startTime: times[0] || '',
         includeTodayTime: body?.querySelector('[name="includeTodayTime"]')?.value || '',
-        intervalHours: freq === 'QXH' ? parseInt(body?.querySelector('[name="intervalHours"]')?.value, 10) || 8 : null
+        intervalHours: freq === 'QXH' ? parseInt(body?.querySelector('[name="intervalHours"]')?.value, 10) || 8 : null,
+        intervalWeeks: Number(body?.querySelector('[name="intervalWeeks"]')?.value || 1),
+        monthlyAnchor: body?.querySelector('[name="monthlyAnchor"]')?.value || '',
+        weekdays: [...(body?.querySelectorAll('[name="weekdays"]:checked') || [])].map(input => Number(input.value)),
+        customTimesByWeekday
     };
 }
 
@@ -24002,9 +24705,16 @@ window.renderProfileScheduleStartPreview = function() {
         schedule.includeTodayTime = safeTime;
     }
     if (choice) choice.style.display = relevant ? '' : 'none';
+    const behavior = select?.value || 'remaining';
+    const course = syncMedicationDuration(body.querySelector('.medication-duration'), schedule, body.querySelector('[name="modifySourceId"]')?.value ? null : behavior);
+    if (course) {
+        schedule.endDate = 'Ongoing';
+        schedule.durationMode = course.durationMode;
+        schedule.durationCount = course.durationCount;
+    }
     preview.style.display = relevant ? '' : 'none';
     preview.innerHTML = relevant
-        ? scheduleStartCalendarPreviewHtml(schedule, body.querySelector('[name="startBehavior"]')?.value || 'remaining')
+        ? scheduleStartCalendarPreviewHtml(schedule, behavior)
         : '';
 };
 
@@ -24021,7 +24731,8 @@ function renderProfileScheduleIntervalPreview() {
     }
     preview.style.display = '';
     const startDate = body.querySelector('[name="startDate"]')?.value || localDateKey();
-    const endValue = body.querySelector('[name="endDate"]')?.value || '';
+    const duration = body.querySelector('.medication-duration');
+    const endValue = readMedicationDuration(duration).mode === 'range' ? (body.querySelector('[name="endDate"]')?.value || '') : duration?.dataset.computedEnd || '';
     const startTime = body.querySelector('input[name="time"]')?.value || '';
     const intervalHours = parseInt(body.querySelector('[name="intervalHours"]')?.value, 10);
     if (!startDate || !startTime || !Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 24) {
@@ -24045,7 +24756,7 @@ function renderProfileScheduleIntervalPreview() {
     const from = dateTimeFromParts(startDate, startTime);
     const grouped = rollingIntervalInstancesBetween(schedule, from, through)
         .map(dateTimeParts)
-        .filter(item => isScheduleDueOnDate(schedule, item.date))
+        .filter(item => isScheduleDueOnDate(schedule, item.date) && (item.date !== endValue || !duration?.dataset.computedEndTime || item.time <= duration.dataset.computedEndTime))
         .reduce((map, item) => {
             if (!map.has(item.date)) map.set(item.date, []);
             map.get(item.date).push(item.time);
@@ -24078,6 +24789,7 @@ window.renderProfileScheduleComposerTimes = function() {
         timeWrap.innerHTML = '';
         const prnWrap = body.querySelector('[data-profile-schedule-prn-controls]');
         if (prnWrap) prnWrap.style.display = 'none';
+        window.renderProfileScheduleStartPreview();
         return;
     }
     const count = freq === 'QXH' ? 1 : getExpectedTimeCount(freq);
@@ -24121,7 +24833,8 @@ function collectProfileScheduleComposer(body, memberId) {
     const medId = med?.id || '';
     const freq = body.querySelector('[name="freq"]')?.value || 'QD';
     const startDate = body.querySelector('[name="startDate"]')?.value || '';
-    const rawEndDate = body.querySelector('[name="endDate"]')?.value || 'Ongoing';
+    const duration = readMedicationDuration(body.querySelector('.medication-duration'));
+    const rawEndDate = duration.mode === 'range' ? (body.querySelector('[name="endDate"]')?.value || 'Ongoing') : 'Ongoing';
     const doseQty = body.querySelector('[name="doseQty"]')?.value || '';
     const pendingOrderId = body.querySelector('[name="pendingOrderId"]')?.value || '';
     const modifySourceId = body.querySelector('[name="modifySourceId"]')?.value || '';
@@ -24242,6 +24955,11 @@ function collectProfileScheduleComposer(body, memberId) {
         isOneTime: freq === 'ONCE'
     };
     if (!modifySourceId) normalizeNewScheduleStart(schedule, body.querySelector('[name="startBehavior"]')?.value || 'remaining');
+    const courseError = applyScheduleCourse(schedule, duration.mode, duration.count);
+    if (courseError) {
+        appAlert(courseError, 'Medication duration');
+        return false;
+    }
     if (schedule.endDate !== 'Ongoing' && schedule.endDate < schedule.startDate) {
         appAlert('End date cannot be before start date.');
         return false;
@@ -24335,20 +25053,23 @@ window.openProfileScheduleComposer = async function(memberId = currentEditingMem
                 </fieldset>
                 <fieldset class="profile-schedule-dose-card">
                     <legend>Dose</legend>
-                    <label>Dose Qty<input name="doseQty" type="number" min="0" step="any" value="${escapeHtml(existingOrder?.doseQty || '')}" oninput="updateProfileScheduleComposer()"></label>
+                    <label data-profile-dose-qty-label>Dose Qty<input name="doseQty" type="number" min="0" step="any" value="${escapeHtml(existingOrder?.doseQty || '')}" oninput="updateProfileScheduleComposer()"></label>
                     <span data-profile-schedule-unit>unit(s)</span>
+                    <label data-profile-liquid-dose class="profile-liquid-dose" style="display:none;">Desired Dose
+                        <span class="profile-liquid-dose-row"><input name="desiredDose" type="number" min="0" step="any" oninput="updateProfileScheduleComposer()"><b data-profile-liquid-dose-unit></b></span>
+                    </label>
                     <label>Calculated Dose<input data-profile-schedule-dose readonly></label>
                     <label>Provider
                         <select name="prescriberId">${prescriberOptionsHtml(existingOrder?.prescriberId || '', memberId, false)}</select>
                     </label>
                 </fieldset>
-                <fieldset class="profile-schedule-timing-card">
+                <fieldset class="profile-schedule-timing-card" onchange="renderProfileScheduleStartPreview()">
                     <legend>Schedule</legend>
                     <div class="profile-schedule-row">
                         <label>Frequency<select name="freq" onchange="renderProfileScheduleComposerTimes()">${profileFrequencyOptionsHtml(existingOrder?.freq || 'QD')}</select></label>
                         <label>Start<input name="startDate" type="date" value="${escapeHtml(existingOrder?.startDate || today)}" onchange="renderProfileScheduleIntervalPreview()"></label>
-                        <label>End<input name="endDate" type="date" value="${escapeHtml(existingOrder?.endDate === 'Ongoing' ? '' : (existingOrder?.endDate || ''))}" onchange="renderProfileScheduleIntervalPreview()"></label>
                     </div>
+                    <div class="medication-duration" oninput="renderProfileScheduleIntervalPreview()">${medicationDurationFieldsHtml('', existingOrder || {})}</div>
                     ${existingOrder?.modifySourceId ? '' : `<div data-profile-schedule-start-choice class="profile-schedule-start-choice">
                         <label>Starting today<select name="startBehavior" onchange="renderProfileScheduleStartPreview()">
                             <option value="remaining">Use only the remaining scheduled dose(s) today</option>
@@ -24356,7 +25077,7 @@ window.openProfileScheduleComposer = async function(memberId = currentEditingMem
                             <option value="next-day">Start the full frequency tomorrow</option>
                         </select></label>
                         <label data-profile-include-today-time style="display:none;">Extra dose time<input name="includeTodayTime" type="time" oninput="renderProfileScheduleStartPreview()" onchange="renderProfileScheduleStartPreview()"></label>
-                        <span>BID started tonight defaults to one remaining dose today. The full BID pattern begins tomorrow.</span>
+                        <span>Only remaining times are used today by default. The full schedule starts tomorrow.</span>
                     </div>`}
                     <div data-profile-schedule-start-preview class="schedule-start-calendar-preview" style="display:none;"></div>
                     <div data-profile-schedule-interval style="display:none;"><label>Every <input name="intervalHours" type="number" min="1" max="24" value="${escapeHtml(existingOrder?.intervalHours || 8)}" oninput="renderProfileScheduleIntervalPreview()"> hours</label></div>
@@ -24368,7 +25089,7 @@ window.openProfileScheduleComposer = async function(memberId = currentEditingMem
                     ${profileCustomScheduleHtml(existingOrder)}
                     <div data-profile-schedule-times class="profile-schedule-times"></div>
                     <div data-profile-schedule-prn-controls class="profile-schedule-prn" style="display:none;">
-                        <label>PRN max doses<input name="prnMaxDoses" type="number" min="1" value="${escapeHtml(existingOrder?.prnMaxDoses || '')}"></label>
+                        <label>Maximum as-needed doses<input name="prnMaxDoses" type="number" min="1" value="${escapeHtml(existingOrder?.prnMaxDoses || '')}"></label>
                         <label>per hours<input name="prnWindowHours" type="number" min="1" max="168" value="${escapeHtml(existingOrder?.prnWindowHours || 24)}"></label>
                     </div>
                 </fieldset>
@@ -24476,7 +25197,7 @@ async function getAdministrationStockPlan(med, sched, actual = {}) {
         qtyToSubtract,
         stockDelta: qtyToSubtract,
         stockSource: 'main',
-        logDetail: `${formatAmount(qtyToSubtract)} ${doseUnit} from Main inventory; no prepared prepack found${sched.freq === 'PRN' ? ' for this PRN dose' : ''}`
+        logDetail: `${formatAmount(qtyToSubtract)} ${doseUnit} from Main inventory; no prepared prepack found${sched.freq === 'PRN' ? ' for this as-needed dose' : ''}`
     };
 }
 
@@ -24486,6 +25207,234 @@ function parseHistoryTimestamp(timestamp) {
     const [year, month, day] = match[1].split('-').map(Number);
     const [hour, minute] = match[2].split(':').map(Number);
     return new Date(year, month - 1, day, hour, minute);
+}
+
+const acetaminophenMaximum24hMg = 4000;
+const acetaminophenNamePattern = /\b(?:acetaminophen|tylenol|paracetamol|panadol|apap|acetaminoph|acetaminop|acetamin|acetam)\b/i;
+
+function medicationDoseLimitScope(med) {
+    return acetaminophenNamePattern.test(med?.name || '') ||
+        (med?.components || []).some(component => acetaminophenNamePattern.test(component.name || ''))
+        ? 'acetaminophen'
+        : 'product';
+}
+
+function medicationDoseLimitUnit(med) {
+    if (medicationDoseLimitScope(med) === 'acetaminophen') return 'mg';
+    const strengthUnit = splitUnitBasis(med?.activeUnit || med?.units || '').activeUnit;
+    if (!med?.isCombination && strengthUnit && strengthUnit !== '%') return strengthUnit;
+    return med?.administrationUnit || defaultAdministrationUnitForFormulation(med?.formulation);
+}
+
+function inventoryDoseLimitFormMedication(prefix) {
+    const field = name => document.getElementById(`${prefix}-${name}`);
+    const componentConfig = comboEditorConfig(prefix);
+    const isCombination = document.getElementById(prefix === 'modal' ? 'modal-is-combination' : 'is-combination')?.checked;
+    const components = isCombination
+        ? Array.from(document.querySelectorAll(componentConfig.rowSelector), row => ({ name: row.querySelector(componentConfig.nameClass)?.value }))
+        : [];
+    return {
+        name: field(prefix === 'modal' ? 'med-name' : 'name')?.value,
+        components,
+        isCombination,
+        units: field('units')?.value,
+        formulation: field('formulation')?.value,
+        administrationUnit: field('administration-unit')?.value.trim()
+    };
+}
+
+window.updateInventoryDoseLimit = function(prefix) {
+    const input = document.getElementById(`${prefix}-max-dose`);
+    if (!input) return;
+    const med = inventoryDoseLimitFormMedication(prefix);
+    const acetaminophen = medicationDoseLimitScope(med) === 'acetaminophen';
+    const previousScope = input.dataset.scope;
+    const nextScope = acetaminophen ? 'acetaminophen' : 'product';
+    const unit = medicationDoseLimitUnit(med);
+    if (previousScope && previousScope !== nextScope) input.value = '';
+    if (!acetaminophen && input.dataset.unit && input.dataset.unit !== unit) input.value = '';
+    if (acetaminophen && !input.value && document.activeElement !== input) {
+        input.value = String(acetaminophenMaximum24hMg);
+    }
+    input.dataset.scope = nextScope;
+    input.dataset.unit = unit;
+    document.getElementById(`${prefix}-max-dose-unit`).textContent = unit;
+    document.getElementById(`${prefix}-max-dose-help`).textContent = acetaminophen
+        ? 'Acetaminophen from all products counts together. 4,000 mg is an upper warning threshold, not a target. Enter a lower limit when directed.'
+        : 'Optional. This limit applies to this inventory item, not to other strengths or products.';
+};
+
+function collectInventoryDoseLimit(prefix) {
+    const input = document.getElementById(`${prefix}-max-dose`);
+    if (!input) return { value: null };
+    const med = inventoryDoseLimitFormMedication(prefix);
+    const scope = medicationDoseLimitScope(med);
+    const acetaminophen = scope === 'acetaminophen';
+    if (input.validity.badInput) return { error: 'Enter a valid maximum dose.' };
+    if (!input.value && !acetaminophen) return { value: null };
+    const amount = Number(input.value || acetaminophenMaximum24hMg);
+    const unit = medicationDoseLimitUnit(med);
+    if (!Number.isFinite(amount) || amount <= 0 || !unit) return { error: 'Enter a maximum total dose greater than zero with a valid unit.' };
+    if (acetaminophen && amount > acetaminophenMaximum24hMg) return { error: 'The acetaminophen warning threshold cannot be set above 4,000 mg in 24 hours.' };
+    return { value: { amount, unit, scope } };
+}
+
+function doseMeasurementUnit(unit) {
+    return String(unit || '').trim().toLowerCase().replace(/[\u00b5\u03bc]/g, 'u').replace(/s$/, '');
+}
+
+function medicationStrengthPerDoseUnit(strength, administrationUnit) {
+    const normalized = normalizeSingleStrengthSpec(strength, '');
+    const basis = String(normalized.perUnit || '').match(/^(?:(\d+(?:\.\d+)?)\s*)?(.+)$/);
+    if (basis && doseMeasurementUnit(basis[2]) !== doseMeasurementUnit(administrationUnit)) return null;
+    const amount = normalized.strength / (basis?.[1] && !strength.perAmount ? Number(basis[1]) : 1);
+    return Number.isFinite(amount) && amount > 0 && normalized.activeUnit ? { amount, unit: normalized.activeUnit } : null;
+}
+
+function medicationDoseExposure(med, quantity) {
+    const scope = medicationDoseLimitScope(med);
+    const unit = medicationDoseLimitUnit(med);
+    const administrationUnit = med?.administrationUnit || defaultAdministrationUnitForFormulation(med?.formulation);
+    const qty = Number(quantity);
+    let amount = null;
+    if (Number.isFinite(qty) && qty > 0) {
+        if (scope === 'acetaminophen') {
+            const ingredients = med.isCombination || med.components?.length
+                ? (med.components || []).filter(component => acetaminophenNamePattern.test(component.name || ''))
+                    .map(component => ({ ...component, units: component.unit || component.units }))
+                : [med];
+            const amounts = ingredients.map(ingredient => {
+                const strength = medicationStrengthPerDoseUnit(ingredient, administrationUnit);
+                const mgFactor = { mg: 1, g: 1000, mcg: 0.001, ug: 0.001 }[doseMeasurementUnit(strength?.unit)];
+                return strength && mgFactor ? strength.amount * mgFactor * qty : NaN;
+            });
+            if (amounts.length && amounts.every(Number.isFinite)) amount = amounts.reduce((sum, value) => sum + value, 0);
+        } else if (med.isCombination || splitUnitBasis(med.activeUnit || med.units).activeUnit === '%') {
+            amount = qty;
+        } else {
+            const strength = medicationStrengthPerDoseUnit(med, administrationUnit);
+            if (strength && doseMeasurementUnit(strength.unit) === doseMeasurementUnit(unit)) amount = strength.amount * qty;
+        }
+    }
+    return { scope, unit, amount: Number.isFinite(amount) ? amount : null };
+}
+
+function documentedDoseExposure(entry, inventoryById) {
+    if (entry.doseExposure) return entry.doseExposure;
+    const med = inventoryById.get(entry.medId);
+    if (!med) return medicationDoseLimitScope({ name: entry.medName }) === 'acetaminophen'
+        ? { scope: 'acetaminophen', unit: 'mg', amount: null }
+        : null;
+    const savedQty = parseAmount(entry.administeredQuantity, NaN);
+    const fromPrepack = entry.prepackQueueId
+        ? db.prepackQueues.find(queue => queue.id === entry.prepackQueueId)
+        : null;
+    const packedItem = fromPrepack?.days?.flatMap(day => day.items || []).find(item => item.id === entry.prepackItemId);
+    const historicalQty = String(entry.stockLogDetail || entry.details || '').match(/^(?:Manual\/supplemental (?:dose|application) - )?(\d+(?:\.\d+)?)\s/);
+    const qty = Number.isFinite(savedQty) ? savedQty
+        : (packedItem && !isRangePrepackItem(packedItem)) ? prepackItemDoseQty(fromPrepack, packedItem)
+        : (entry.stockDelta > 0 && !usesContainerTracking(med)) ? Number(entry.stockDelta)
+        : historicalQty ? Number(historicalQty[1]) : NaN;
+    return medicationDoseExposure(med, qty);
+}
+
+function medicationDoseLimitInfo(med, memberId, actual, quantity, options = {}) {
+    const exposure = options.exposure || medicationDoseExposure(med, quantity);
+    const acetaminophen = exposure.scope === 'acetaminophen';
+    const stored = med.maxDose24h;
+    const storedAmount = stored?.scope === exposure.scope && Number(stored.amount) > 0 ? Number(stored.amount) : null;
+    const unitMismatch = storedAmount !== null && doseMeasurementUnit(stored.unit) !== doseMeasurementUnit(exposure.unit);
+    if (!acetaminophen && storedAmount === null) return null;
+    let configuredLimit = acetaminophen ? Math.min(unitMismatch ? Infinity : (storedAmount ?? Infinity), acetaminophenMaximum24hMg) : storedAmount;
+    const time = dateTimeFromParts(actual.actualDate, actual.actualTime)?.getTime();
+    if (!Number.isFinite(time)) return null;
+    const inventoryById = new Map(db.inventory.map(item => [item.id, item]));
+    const windowMs = 24 * 60 * 60 * 1000;
+    const otherProducts = new Set();
+    const doses = [{ time, amount: exposure.amount }];
+    let unknown = exposure.amount === null || unitMismatch;
+    const applySharedLimit = item => {
+        const limit = item?.maxDose24h;
+        if (limit?.scope === 'acetaminophen' && doseMeasurementUnit(limit.unit) === 'mg' && Number(limit.amount) > 0) {
+            configuredLimit = Math.min(configuredLimit, Number(limit.amount));
+        }
+    };
+    for (const entry of db.history) {
+        if (entry.id === options.excludeEntryId || entry.memberId !== memberId ||
+            !(isGivenAdministrationHistory(entry) || (entry.doseStatus === 'given' && entry.doseExposure) ||
+                (!entry.doseStatus && /^Manual\/supplemental (?:dose|application) - /.test(entry.details || '')))) continue;
+        if (!acetaminophen && entry.medId !== med.id) continue;
+        const at = parseHistoryTimestamp(entry.timestamp)?.getTime();
+        if (!Number.isFinite(at) || Math.abs(at - time) >= windowMs) continue;
+        const previous = documentedDoseExposure(entry, inventoryById);
+        if (!previous || previous.scope !== exposure.scope) continue;
+        if (acetaminophen && entry.medId !== med.id) {
+            otherProducts.add(entry.medName || 'Another product');
+            applySharedLimit(inventoryById.get(entry.medId));
+        }
+        if (!Number.isFinite(previous.amount) || doseMeasurementUnit(previous.unit) !== doseMeasurementUnit(exposure.unit)) {
+            unknown = true;
+        } else {
+            doses.push({ time: at, amount: previous.amount });
+        }
+    }
+    if (acetaminophen) {
+        const date = actual.actualDate;
+        db.schedules.forEach(schedule => {
+            if (schedule.memberId !== memberId || schedule.medId === med.id || isScheduleArchived(schedule) ||
+                (schedule.startDate && schedule.startDate > date) || (schedule.endDate && schedule.endDate !== 'Ongoing' && schedule.endDate < date)) return;
+            const other = inventoryById.get(schedule.medId);
+            if (other && medicationDoseLimitScope(other) === 'acetaminophen') {
+                applySharedLimit(other);
+                if (options.asNeeded) otherProducts.add(other.name);
+            }
+        });
+    }
+    // Backdated records can affect a later 24-hour window, not just the one ending at this dose.
+    doses.sort((a, b) => a.time - b.time);
+    let total = 0;
+    let running = 0;
+    let start = 0;
+    for (let end = 0; end < doses.length; end++) {
+        running += doses[end].amount || 0;
+        while (doses[end].time - doses[start].time >= windowMs) running -= doses[start++].amount || 0;
+        if (doses[start].time <= time && doses[end].time >= time) total = Math.max(total, running);
+    }
+    const member = db.family.find(item => item.id === memberId);
+    const dob = parseLocal(member?.dob);
+    const at = parseLocal(actual.actualDate);
+    const age = dob && at ? at.getFullYear() - dob.getFullYear() -
+        Number(at.getMonth() < dob.getMonth() || (at.getMonth() === dob.getMonth() && at.getDate() < dob.getDate())) : NaN;
+    const needsChildLimit = acetaminophen && Number.isFinite(age) && age >= 0 && age < 12;
+    const exceeded = !unitMismatch && total - configuredLimit > 1e-8;
+    return { acetaminophen, exposure, total, configuredLimit, unknown, otherProducts: [...otherProducts], needsChildLimit, unitMismatch, exceeded };
+}
+
+async function confirmMedicationDoseLimit(med, memberId, actual, quantity, options = {}) {
+    const info = medicationDoseLimitInfo(med, memberId, actual, quantity, options);
+    if (!info || !(info.unknown || info.otherProducts.length || info.exceeded || info.needsChildLimit)) return true;
+    const unit = escapeHtml(info.exposure.unit);
+    const result = await showActionModal(info.acetaminophen ? 'Acetaminophen Warning' : 'Maximum Dose Warning', `
+        <div class="hold-warning-box">
+            <strong>${escapeHtml(info.acetaminophen ? 'Total acetaminophen from all products' : med.name)}</strong>
+            <p>${info.unknown ? 'Known total (some amounts could not be verified)' : 'Highest recorded total including this dose'} in a 24-hour window: <strong>${formatAmount(info.total)} ${unit}</strong>.
+            ${info.unitMismatch ? 'The saved limit unit no longer matches this medication. Review its inventory settings.' : `Warning threshold: <strong>${formatAmount(info.configuredLimit)} ${unit}</strong>.`}</p>
+            ${info.exceeded ? '<p>This dose exceeds the recorded limit.</p>' : ''}
+            ${info.otherProducts.length ? `<p>Other acetaminophen products recorded or scheduled: ${escapeHtml(info.otherProducts.join(', '))}.</p>` : ''}
+            ${info.needsChildLimit ? '<p>Do not use the adult threshold for a child. Verify the child-specific directions.</p>' : ''}
+            <p>Check the product directions and include doses not recorded in the app. An override only records what happened; it does not confirm a dose is safe.</p>
+        </div>
+        <label class="field-row-stacked">Reason for overriding<textarea name="maxDoseReason" rows="2" required></textarea></label>
+        <div data-max-dose-error class="inline-error" role="alert"></div>
+    `, 'Override and Record', body => {
+        const reason = body.querySelector('[name="maxDoseReason"]')?.value.trim();
+        if (reason) return reason;
+        body.querySelector('[data-max-dose-error]').textContent = 'Enter a reason to record this dose.';
+        return false;
+    });
+    if (!result) return false;
+    actual.maxDoseOverrideReason = result;
+    return true;
 }
 
 function prnDoseLimitInfo(schedule, actual, excludeEntryId = '') {
@@ -24501,7 +25450,7 @@ function prnDoseLimitInfo(schedule, actual, excludeEntryId = '') {
     const rangeStart = new Date(target.getTime() - windowMs);
     const rangeEnd = new Date(target.getTime() + windowMs);
     const matchingEntries = db.history.filter(entry => {
-        if (entry.id === excludeEntryId || !isGivenStatus(entry.doseStatus || 'given')) return false;
+        if (entry.id === excludeEntryId || !isGivenAdministrationHistory(entry)) return false;
         const sameOrder = entry.scheduleId === schedule.id;
         const sameMemberMedication = entry.memberId === schedule.memberId && med && entry.medName === med.name;
         if (!sameOrder && !sameMemberMedication) return false;
@@ -24514,9 +25463,9 @@ function prnDoseLimitInfo(schedule, actual, excludeEntryId = '') {
 async function confirmPrnDoseLimitOverride(schedule, med, actual, excludeEntryId = '') {
     const info = prnDoseLimitInfo(schedule, actual, excludeEntryId);
     if (!info || info.targetDoseCount <= info.maxDoses) return true;
-    const result = await showActionModal('PRN Maximum Dose Warning', `
+    const result = await showActionModal('As-needed Dose Count Warning', `
         <div style="color:#b00000; font-weight:bold; font-size:12px; margin-bottom:8px;">
-            Documenting this dose would make ${info.targetDoseCount} dose${info.targetDoseCount === 1 ? '' : 's'} within the ${info.windowHours} hour PRN safety window.
+            Documenting this dose would make ${info.targetDoseCount} dose${info.targetDoseCount === 1 ? '' : 's'} within the ${info.windowHours} hour as-needed dose window.
         </div>
         <div style="font-size:11px; margin-bottom:8px;">
             Maximum allowed: ${info.maxDoses} dose${info.maxDoses === 1 ? '' : 's'} per ${info.windowHours} hour${info.windowHours === 1 ? '' : 's'} for ${escapeHtml(med.name)}.
@@ -24695,6 +25644,21 @@ function medicationReminderIsHeld(schedule, at = new Date()) {
     return !!autoHoldInfo?.active;
 }
 
+function scheduleInstanceDateTime(schedule, actual = {}) {
+    const date = actual.scheduledDate || actual.actualDate || localDateKey();
+    const time = actual.scheduledTime || actual.actualTime || getScheduleTimes(schedule)[0] || '00:00';
+    return dateTimeFromParts(date, time) || new Date();
+}
+
+function scheduleInstanceCanBePrepacked(schedule, instance) {
+    if (!schedule || !instance?.date || !instance?.time) return false;
+    const at = dateTimeFromParts(instance.date, instance.time);
+    if (!at) return false;
+    const holdEnd = schedule.manualHold?.active && manualHoldUntilDate(schedule.manualHold);
+    if (holdEnd && at.getTime() === holdEnd.getTime()) return false;
+    return !medicationReminderIsHeld(schedule, at);
+}
+
 window.medicationReminderIsHeld = medicationReminderIsHeld;
 
 function releaseExpiredManualMedicationHolds(now = new Date()) {
@@ -24779,10 +25743,12 @@ async function confirmMedicationHoldOverride(schedule, med, actual) {
     const info = activeMedicationHoldInfo(schedule);
     if (!info?.active && !info?.prompt) return true;
     const isAutoHold = !!info.active;
+    if (isAutoHold) {
+        await appAlert(`${med?.name || 'This medication'} is on hold for the selected dose time and cannot be administered or documented. Remove the hold, resolve the monitoring condition, or choose a dose after the scheduled hold end.`, 'Medication On Hold');
+        return false;
+    }
     const title = isAutoHold ? 'Auto-Hold Rule Active' : 'Monitoring Parameter Warning';
-    const actionIntro = isAutoHold
-        ? 'This medication has an auto-hold rule. If you give it anyway, document why.'
-        : 'A monitoring value crossed this medication rule. Choose whether to hold the dose or give it with an override note.';
+    const actionIntro = 'A monitoring value crossed this medication rule. Choose whether to hold the dose or give it with an override note.';
     const result = await showActionModal(title, `
         <div class="hold-warning-box">
             <strong>${escapeHtml(info.text)}</strong>
@@ -24944,10 +25910,16 @@ window.toggleOrderSetHold = async function(orderSetId) {
 };
 
 async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule', options = {}) {
-    const med = db.inventory.find(m => m.id === sched.medId);
+    const med = db.inventory.find(m => m.id === sched?.medId);
     if (!med || !sched) return false;
     let status = actual.doseStatus || 'given';
     let isGivenDose = !['skipped', 'missed', 'refused', 'held', 'wasted'].includes(status);
+    const doseAt = scheduleInstanceDateTime(sched, actual);
+    const actualAt = dateTimeFromParts(actual.actualDate, actual.actualTime) || doseAt;
+    if (medicationReminderIsHeld(sched) || medicationReminderIsHeld(sched, doseAt) || medicationReminderIsHeld(sched, actualAt)) {
+        await appAlert(`${med.name} is on hold and cannot be administered or documented during the hold.`, 'Medication On Hold');
+        return false;
+    }
     const instanceDate = actual.scheduledDate || (sched.freq === 'PRN' ? actual.actualDate : '');
     const instanceTime = actual.scheduledTime || (sched.freq === 'PRN' ? actual.actualTime : '');
     const instanceKey = instanceDate && instanceTime
@@ -24956,7 +25928,7 @@ async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule',
 
     if (instanceKey && db.history.some(entry => entry.scheduleInstanceKey === instanceKey)) {
         await appAlert(sched.freq === 'PRN'
-            ? "A PRN administration is already documented for that exact date and time."
+            ? "An as-needed dose is already documented for that exact date and time."
             : "That scheduled dose instance has already been documented.");
         return false;
     }
@@ -24969,6 +25941,7 @@ async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule',
     if (isGivenDose && !await confirmMedicationHoldOverride(sched, med, actual)) return false;
     status = actual.doseStatus || status;
     isGivenDose = !['skipped', 'missed', 'refused', 'held', 'wasted'].includes(status);
+    if (isGivenDose && !await confirmMedicationDoseLimit(med, sched.memberId, actual, sched.doseQty, { asNeeded: sched.freq === 'PRN' })) return false;
 
     const consumesStock = isGivenDose || status === 'wasted';
     const stockPlan = consumesStock
@@ -24981,7 +25954,8 @@ async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule',
         ? `scheduled ${actual.scheduledDate} ${actual.scheduledTime}; `
         : '';
     const noteText = actual.doseNote ? `; Note: ${actual.doseNote}` : '';
-    const overrideText = actual.prnLimitOverride ? '; PRN maximum override confirmed' : '';
+    const overrideText = actual.prnLimitOverride ? '; As-needed dose count warning overridden' : '';
+    const maxDoseOverrideText = isGivenDose && actual.maxDoseOverrideReason ? `; Maximum dose warning overridden: ${actual.maxDoseOverrideReason}` : '';
     const holdOverrideText = actual.holdOverride ? '; Hold prompt override confirmed' : '';
     const historyEntry = {
         id: `${Date.now()}_${Math.random().toString(16).slice(2)}`,
@@ -24996,6 +25970,9 @@ async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule',
         scheduleInstanceKey: instanceKey,
         isPrnAdministration: sched.freq === 'PRN',
         doseStatus: status,
+        administeredQuantity: isGivenDose ? parseAmount(sched.doseQty, 0) : null,
+        doseExposure: isGivenDose ? medicationDoseExposure(med, sched.doseQty) : null,
+        maxDoseOverrideReason: isGivenDose ? actual.maxDoseOverrideReason || '' : '',
         doseNote: actual.doseNote || '',
         prnLimitOverride: !!actual.prnLimitOverride,
         holdOverride: !!actual.holdOverride,
@@ -25010,20 +25987,20 @@ async function administerScheduleRecord(sched, actual, sourceLabel = 'Schedule',
         prepackItemId: stockPlan.prepackItemId || '',
         stockDelta: consumesStock ? (Number.isFinite(stockPlan.stockDelta) ? stockPlan.stockDelta : stockPlan.qtyToSubtract) : 0,
         stockLogDetail: stockPlan.logDetail,
-        details: `${doseStatusLabel(status)}; ${scheduledText}${stockPlan.logDetail} via ${sourceLabel}${overrideText}${holdOverrideText}${noteText}`
+        details: `${doseStatusLabel(status)}; ${scheduledText}${stockPlan.logDetail} via ${sourceLabel}${overrideText}${maxDoseOverrideText}${holdOverrideText}${noteText}`
     };
     db.history.unshift(historyEntry);
     if (status === 'wasted') {
         markPrepackCoveredDoseWasted(sched, actual, historyEntry, actual.doseNote || 'wasted from administration documentation');
     }
-    addAudit('Dose documented', med.name, `${memberDisplayName(db.family.find(member => member.id === sched.memberId))} | ${doseStatusLabel(status)} | ${formatActualTimestamp(actual)}`, {
+    addAudit('Dose documented', med.name, `${memberDisplayName(db.family.find(member => member.id === sched.memberId))} | ${doseStatusLabel(status)} | ${formatActualTimestamp(actual)}${maxDoseOverrideText}`, {
         scheduleId: sched.id,
         medId: sched.medId,
         memberId: sched.memberId,
         historyId: historyEntry.id
     });
 
-    if (sched.isOneTime) markScheduleCompleted(sched);
+    if (sched.freq === 'ONCE') markScheduleCompleted(sched, new Date().toISOString(), 'one-time-documented');
     if (options.adjustPattern !== false) updateSchedulePatternAfterAdministration(sched, actual, historyEntry);
     return true;
 }
@@ -25050,6 +26027,7 @@ function shiftScheduleDateWindow(schedule, dayDelta) {
 
 function updateSchedulePatternAfterAdministration(schedule, actual, historyEntry = null) {
     if (!schedule || !['late', 'early'].includes(actual?.doseStatus || 'given')) return;
+    if (schedule.durationMode === 'doses') return;
     if (!actual.actualDate || !actual.actualTime) return;
     if (scheduleTimingFrequency(schedule) === 'QXH') {
         schedule.rollingAnchorDate = actual.actualDate;
@@ -25120,6 +26098,7 @@ function adjustSchedulePatternForEditedAdministration(schedule, actual, entry, p
 
 function recalculateIntervalAnchorFromHistory(schedule) {
     if (!schedule || scheduleTimingFrequency(schedule) !== 'QXH') return;
+    if (schedule.durationMode === 'doses') return;
     const anchor = latestIntervalAnchorFromHistory(schedule);
     if (anchor) {
         schedule.rollingAnchorDate = anchor.date;
@@ -25302,7 +26281,7 @@ window.editAdministration = async function(entryId) {
         ? scheduleInstanceKey(schedule.id, result.actualDate, result.actualTime)
         : '';
     if (nextPrnInstanceKey && db.history.some(item => item.id !== entry.id && item.scheduleInstanceKey === nextPrnInstanceKey)) {
-        await appAlert("A PRN administration is already documented for that exact date and time.");
+        await appAlert("An as-needed dose is already documented for that exact date and time.");
         return;
     }
 
@@ -25322,6 +26301,18 @@ window.editAdministration = async function(entryId) {
     }
 
     const adminTimeChanged = current.date !== result.actualDate || current.time !== result.actualTime;
+    if (schedule && (nextStatus !== entry.doseStatus || adminTimeChanged)) {
+        const at = dateTimeFromParts(result.actualDate, result.actualTime);
+        if (medicationReminderIsHeld(schedule) || (at && medicationReminderIsHeld(schedule, at))) {
+            await appAlert('This medication is on hold. A dose cannot be changed while the hold is active.', 'Medication On Hold');
+            return;
+        }
+    }
+    const editDoseQty = wasGiven ? (entry.administeredQuantity || schedule?.doseQty) : schedule?.doseQty;
+    if (willBeGiven && med && (!wasGiven || adminTimeChanged)) {
+        const options = { asNeeded: schedule?.freq === 'PRN', excludeEntryId: entry.id, exposure: wasGiven ? entry.doseExposure : null };
+        if (!await confirmMedicationDoseLimit(med, entry.memberId, result, editDoseQty, options)) return;
+    }
     if (willBeGiven && schedule?.freq === 'PRN' && med && (!wasGiven || adminTimeChanged || !entry.prnLimitOverride)) {
         const allowed = await confirmPrnDoseLimitOverride(schedule, med, result, entry.id);
         if (!allowed) return;
@@ -25367,6 +26358,9 @@ window.editAdministration = async function(entryId) {
         entry.isPrnAdministration = true;
     }
     entry.doseStatus = nextStatus;
+    entry.administeredQuantity = willBeGiven ? parseAmount(editDoseQty, 0) : null;
+    entry.doseExposure = willBeGiven && med ? (wasGiven && entry.doseExposure ? entry.doseExposure : medicationDoseExposure(med, editDoseQty)) : null;
+    entry.maxDoseOverrideReason = willBeGiven ? (result.maxDoseOverrideReason || (!adminTimeChanged && entry.maxDoseOverrideReason) || '') : '';
     entry.doseNote = result.doseNote || '';
     entry.stockDelta = stockDelta;
     entry.adjustedSchedulePattern = adjustPattern !== false;
@@ -25381,8 +26375,9 @@ window.editAdministration = async function(entryId) {
         : nextStatus === 'wasted'
         ? (willWastePreparedPrepack ? 'Prepared prepack dose wasted; inventory remains deducted' : (stockDelta > 0 ? `${formatAmount(stockDelta)} ${med?.formulation || 'unit(s)'} wasted from inventory` : 'Wasted; no stock change'))
         : 'No dose administered';
-    const overrideText = entry.prnLimitOverride ? '; PRN maximum override confirmed' : '';
-    entry.details = `${doseStatusLabel(entry.doseStatus)}; ${scheduledText}${stockDetail} via ${administrationSourceLabel(entry)}${overrideText}${noteText}`;
+    const overrideText = entry.prnLimitOverride ? '; As-needed dose count warning overridden' : '';
+    const maxDoseOverrideText = entry.maxDoseOverrideReason ? `; Maximum dose warning overridden: ${entry.maxDoseOverrideReason}` : '';
+    entry.details = `${doseStatusLabel(entry.doseStatus)}; ${scheduledText}${stockDetail} via ${administrationSourceLabel(entry)}${overrideText}${maxDoseOverrideText}${noteText}`;
     const patternActual = adjustPattern === false ? { ...result, doseStatus: 'given' } : result;
     adjustSchedulePatternForEditedAdministration(schedule, patternActual, entry, previousShiftDays);
     await sync();
@@ -25511,7 +26506,11 @@ window.administerDose = async function(medId, scheduleId) {
         if (!completed) break;
         administered = true;
     }
-    if (administered) await sync();
+    if (administered) {
+        await sync();
+        renderCalendar();
+        refreshOpenMemberMedicationViews(sched.memberId);
+    }
 };
 
 window.finishTopicalContainer = async function(scheduleId) {
@@ -25616,9 +26615,14 @@ window.administerOrderSet = async function(orderSetId) {
         await appAlert("No active schedules were found for this regimen.");
         return;
     }
+    if (schedules.every(schedule => !!activeMedicationHoldInfo(schedule)?.active)) {
+        await appAlert('Every medication in this regimen is currently held. Remove the applicable hold before documenting a dose.', 'Regimen On Hold');
+        return;
+    }
 
     const medicationChoices = schedules.map((schedule, index) => {
         const med = db.inventory.find(m => m.id === schedule.medId);
+        const held = !!activeMedicationHoldInfo(schedule)?.active;
         const linked = linkedSchedulesFor(schedule, schedules);
         const linkText = linked.length > 0
             ? ` (${linked.length} linked)`
@@ -25628,9 +26632,9 @@ window.administerOrderSet = async function(orderSetId) {
             : 'Unknown medication';
         const inputId = `admin-os-med-${index}`;
         return `<div class="field-row" style="margin-top:5px;">
-            <input id="${inputId}" class="admin-os-med" name="scheduleIds" type="checkbox" value="${escapeHtml(schedule.id)}"
+            <input id="${inputId}" class="admin-os-med" name="scheduleIds" type="checkbox" value="${escapeHtml(schedule.id)}" ${held ? 'disabled' : ''}
                 onchange="adminOrderSetToggleLinked(this)">
-            <label for="${inputId}">${escapeHtml(label)}</label>
+            <label for="${inputId}">${escapeHtml(label)}${held ? ' - ON HOLD' : ''}</label>
             ${linked.length ? linkedDetailsHtml(schedule, schedules) : ''}
         </div>`;
     }).join('');
@@ -25639,7 +26643,7 @@ window.administerOrderSet = async function(orderSetId) {
         <div class="field-row-stacked" style="margin-top:8px;">
             <label>Medication(s) given:</label>
             <div class="sunken-panel" style="background:white; padding:6px; max-height:160px; overflow-y:auto;">
-                <button type="button" onclick="adminOrderSetSubmitAll()">Administer all</button>
+                <button type="button" onclick="adminOrderSetSubmitAll()">Administer all available</button>
                 <hr>
                 ${medicationChoices}
             </div>
@@ -26636,21 +27640,23 @@ function scheduledDosesForCalendarDate(dateStr, memberId = null) {
     const todaysMeds = [];
     const pendingDiscontinued = pendingDiscontinuedScheduleIdSet(memberId);
     db.schedules.forEach(schedule => {
-        if (!isScheduleArchived(schedule) && !pendingDiscontinued.has(schedule.id) && (!memberId || schedule.memberId === memberId) && isScheduleDueOnDate(schedule, dateStr)) {
-            getScheduleTimes(schedule).forEach(time => todaysMeds.push({ ...schedule, specificTime: time }));
+        if (!isScheduleArchived(schedule) && !pendingDiscontinued.has(schedule.id) && (!memberId || schedule.memberId === memberId)) {
+            getScheduleInstancesForDate(schedule, dateStr).forEach(instance => {
+                if (timeToMinutes(instance.time) !== null) todaysMeds.push({ ...schedule, specificTime: instance.time });
+            });
         }
     });
     return todaysMeds.sort((a, b) => a.specificTime.localeCompare(b.specificTime));
 }
 
-function calendarDoseHtml(schedule, dateStr, memberId = null) {
+function calendarDoseHtml(schedule, dateStr, memberId = null, editable = true) {
     const med = db.inventory.find(m => m.id === schedule.medId);
     const member = db.family.find(f => f.id === schedule.memberId);
     if (!med || !member) return '';
     const memberColor = member.calendarColor || (member.sex === 'Female' ? '#8b1558' : '#000080');
     const medicationColor = calendarMedicationColor(schedule, dateStr, schedule.specificTime);
     const memberText = memberId ? '' : ` - <b style="color:${escapeHtml(memberColor)};">${escapeHtml(member.firstName)}</b>`;
-    return `<div class="calendar-dose" onclick="openOrderModifier('${schedule.id}')">
+    return `<div class="calendar-dose"${editable ? ` onclick="openOrderModifier('${escapeHtml(schedule.id)}')"` : ''}>
         <i>${escapeHtml(schedule.specificTime)}</i>${memberText}<span style="color:${medicationColor};">: ${holdIndicatorHtml(schedule)}${escapeHtml(med.name)} ${escapeHtml(formatMedStrength(med))} ${escapeHtml(formatQtyForSchedule(schedule, med))}</span>
     </div>`;
 }
@@ -26658,10 +27664,33 @@ function calendarDoseHtml(schedule, dateStr, memberId = null) {
 function mobileCalendarMonthDoseHtml(schedule, dateStr) {
     const med = db.inventory.find(item => item.id === schedule.medId);
     if (!med) return '';
-    return `<button type="button" class="calendar-month-dose" title="${escapeHtml(`${schedule.specificTime} ${med.name} ${formatMedStrength(med)}`)}" onclick="openOrderModifier('${escapeHtml(schedule.id)}')">
+    return `<div class="calendar-month-dose" title="${escapeHtml(`${schedule.specificTime} ${med.name} ${formatMedStrength(med)}`)}">
         <i>${escapeHtml(schedule.specificTime)}</i><span>${escapeHtml(med.name)}</span>
-    </button>`;
+    </div>`;
 }
+
+window.openCalendarDayPreview = async function(dateStr, memberId = '') {
+    const doses = scheduledDosesForCalendarDate(dateStr, memberId || null);
+    const date = parseLocal(dateStr);
+    const heading = date ? date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : dateStr;
+    const rows = doses.map(schedule => {
+        const med = db.inventory.find(item => item.id === schedule.medId);
+        const member = db.family.find(item => item.id === schedule.memberId);
+        if (!med) return '';
+        const history = db.history.find(entry => entry.scheduleInstanceKey === scheduleInstanceKey(schedule.id, dateStr, schedule.specificTime));
+        const status = history ? doseStatusLabel(history.doseStatus || 'given') : (medicationReminderIsHeld(schedule, dateTimeFromParts(dateStr, schedule.specificTime)) ? 'Held' : 'Scheduled');
+        return `<div class="calendar-day-preview-row">
+            <div><strong>${escapeHtml(schedule.specificTime)} - ${escapeHtml(med.name)} ${escapeHtml(formatMedStrength(med))}</strong>
+                ${memberId ? '' : `<span>${escapeHtml(memberDisplayName(member))}</span>`}
+                <small>${escapeHtml(formatQtyForSchedule(schedule, med))} | ${escapeHtml(status)}</small>
+            </div>
+            <button type="button" onclick="document.getElementById('action-modal-cancel')?.click(); setTimeout(() => openOrderModifier('${escapeHtml(schedule.id)}'), 0)">Modify</button>
+        </div>`;
+    }).join('');
+    await showActionModal(`Scheduled Medications: ${heading}`, `<div class="calendar-day-preview" data-action-modal-size="wide">
+        ${rows || '<div class="empty-state">No medications are scheduled for this day.</div>'}
+    </div>`, false);
+};
 
 function renderCalendar(gridId = 'calendar-grid', startDate = dashboardCalendarStart, memberId = null, rangeLabelId = 'dashboard-calendar-range', view = null) {
     const grid = document.getElementById(gridId);
@@ -26724,6 +27753,16 @@ function renderCalendar(gridId = 'calendar-grid', startDate = dashboardCalendarS
         }
         if (activeView === 'month') {
             cell.innerHTML = `<div class="calendar-month-date">${d.getDate()}</div>`;
+            cell.classList.add('calendar-month-day-button');
+            cell.setAttribute('role', 'button');
+            cell.setAttribute('tabindex', '0');
+            cell.setAttribute('aria-label', `View medications scheduled for ${d.toLocaleDateString()}`);
+            cell.onclick = () => window.openCalendarDayPreview(dateStr, memberId || '');
+            cell.onkeydown = event => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                window.openCalendarDayPreview(dateStr, memberId || '');
+            };
         }
 
         const dayDoses = scheduledDosesForCalendarDate(dateStr, memberId);
@@ -26734,7 +27773,7 @@ function renderCalendar(gridId = 'calendar-grid', startDate = dashboardCalendarS
             if (dayDoses.length > 3) cell.innerHTML += `<div class="calendar-month-more">+${dayDoses.length - 3}</div>`;
         } else {
             dayDoses.forEach(schedule => {
-                cell.innerHTML += calendarDoseHtml(schedule, dateStr, memberId);
+                cell.innerHTML += calendarDoseHtml(schedule, dateStr, memberId, activeView !== 'month');
             });
         }
         grid.appendChild(cell);
@@ -29381,7 +30420,7 @@ sortedInventory.forEach(med => {
             const p = db.family.find(f => f.id === s.memberId);
             const m = db.inventory.find(i => i.id === s.medId);
             schedList.innerHTML += `<div class="med-item-row" style="padding:5px; border-bottom:1px solid #808080;">
-                <div style="flex-grow:1;"><b>${p?p.firstName:'?'}</b> - ${m?m.name:'?'} ${m?formatMedStrength(m):'?'} (${getScheduleTimes(s).join(', ') || 'PRN'})</div>
+                <div style="flex-grow:1;"><b>${p?p.firstName:'?'}</b> - ${m?m.name:'?'} ${m?formatMedStrength(m):'?'} (${getScheduleTimes(s).join(', ') || 'as needed'})</div>
                 <button onclick="openOrderModifier('${s.id}')">Edit</button>
                 <button onclick="administerDose('${s.medId}','${s.id}')">💊 Admin</button>
                 <button onclick="deleteSchedule('${s.id}')">Discontinue</button></div>`;
@@ -29406,21 +30445,52 @@ sortedInventory.forEach(med => {
     renderPanelSafely('Dashboard command panel', () => applyDashboardCommandPanelState());
 }
 window.calculateLiveDose = function() {
-    const medId = document.getElementById('sched-strength-display').value;
-    const qty = parseAmount(document.getElementById('sched-dose-qty').value);
+    const medId = document.getElementById('sched-strength-display')?.value || '';
+    const qtyInput = document.getElementById('sched-dose-qty');
+    const desiredInput = document.getElementById('sched-liquid-dose');
+    const qty = parseAmount(qtyInput?.value, NaN);
     const calcDisplay = document.getElementById('sched-calculated-dose');
     const unitsLabel = document.getElementById('sched-units-display');
+    const liquidContainer = document.getElementById('sched-liquid-dose-container');
+    const liquidUnit = document.getElementById('sched-liquid-dose-unit');
+    const qtyLabel = document.getElementById('sched-dose-qty-label');
+    const calculatedLabel = document.getElementById('sched-calculated-dose-label');
 
     const med = db.inventory.find(m => m.id === medId);
     if (!med) {
-        calcDisplay.value = '';
+        if (calcDisplay) calcDisplay.value = '';
+        if (liquidContainer) liquidContainer.style.display = 'none';
+        if (qtyInput) qtyInput.readOnly = false;
+        if (qtyLabel) qtyLabel.textContent = 'Give Qty:';
+        if (calculatedLabel) calculatedLabel.textContent = 'Calculated Dose:';
         return;
     }
 
-    unitsLabel.innerText = med.administrationUnit || med.formulation;
+    const liquidSpec = simpleLiquidDoseSpec(med);
+    if (desiredInput && desiredInput.dataset.medId !== med.id) {
+        desiredInput.dataset.medId = med.id;
+        desiredInput.value = '';
+        if (qtyInput) qtyInput.value = '';
+    }
+    if (liquidContainer) liquidContainer.style.display = liquidSpec ? 'flex' : 'none';
+    if (qtyInput) qtyInput.readOnly = !!liquidSpec;
+    if (qtyLabel) qtyLabel.textContent = liquidSpec ? 'Calculated Volume:' : 'Give Qty:';
+    if (calculatedLabel) calculatedLabel.textContent = liquidSpec ? 'Dose Check:' : 'Calculated Dose:';
+    if (unitsLabel) unitsLabel.innerText = liquidSpec?.volumeUnit || med.administrationUnit || med.formulation;
+
+    if (liquidSpec) {
+        if (liquidUnit) liquidUnit.textContent = liquidSpec.doseUnit;
+        const desiredDose = parseAmount(desiredInput?.value, NaN);
+        const volume = liquidVolumeForDose(med, desiredDose);
+        if (qtyInput) qtyInput.value = Number.isFinite(volume) ? formatAmount(volume) : '';
+        if (calcDisplay) calcDisplay.value = Number.isFinite(volume)
+            ? `${formatAmount(desiredDose)} ${liquidSpec.doseUnit} = ${formatAmount(volume)} ${liquidSpec.volumeUnit}`
+            : '';
+        return;
+    }
 
     if (isTopicalMedication(med)) {
-        calcDisplay.value = `${formatAmount(qty)} ${med.administrationUnit || 'application'}`;
+        if (calcDisplay) calcDisplay.value = Number.isFinite(qty) ? `${formatAmount(qty)} ${med.administrationUnit || 'application'}` : '';
         return;
     }
 
@@ -29435,22 +30505,10 @@ window.calculateLiveDose = function() {
         calcDisplay.value = results.join('/');
         return; // Exit early as we've handled the display
     }
-    if (med.isLiquid) {
-        // Example: 100mg/5mL -> concentration is 20mg per 1mL
-        // User enters 10 in "Give Qty" (mL)
-        // Dose = 10 * 20 = 200mg
-        const parts = med.units.split('/'); // ["mg", "mL"]
-        const conc = parseAmount(med.strength); // We assume user entered the concentration (e.g. 20)
-        totalDose = qty * conc;
-        doseUnit = parts[0];
-    } else {
-        // Example: 500mg Tablet. User enters 2 in "Give Qty".
-        // Dose = 2 * 500 = 1000mg
-        totalDose = qty * parseAmount(med.strength);
-        doseUnit = med.units;
-    }
+    totalDose = qty * parseAmount(med.strength);
+    doseUnit = med.units;
 
-    calcDisplay.value = `${formatAmount(totalDose)} ${doseUnit}`;
+    if (calcDisplay) calcDisplay.value = Number.isFinite(totalDose) ? `${formatAmount(totalDose)} ${doseUnit}` : '';
 };
 
 
@@ -29508,7 +30566,7 @@ function medicationLabelHtml(schedule, med, member, doseDate, doseTimes, prepack
         formatLabelMedStrength(med),
         doseText,
         qtyText,
-        `${member.firstName} ${member.lastName}`,
+        memberLabelName(member),
         schedule.instructions
     ], schedule.instructions ? 6 : 5);
 
@@ -29518,7 +30576,7 @@ function medicationLabelHtml(schedule, med, member, doseDate, doseTimes, prepack
             <div class="label-title">${escapeHtml(med.name)} ${escapeHtml(formatLabelMedStrength(med))}</div>
             <div class="label-small">Dose: ${escapeHtml(doseText)}</div>
             <div class="label-small"><b>Qty: ${escapeHtml(qtyText)}</b></div>
-            <div class="label-small">Member: ${escapeHtml(`${member.firstName} ${member.lastName}`)}</div>
+            <div class="label-small">Member: ${escapeHtml(memberLabelName(member))}</div>
             ${instructionLine}
             ${packageBarcode ? `<img class="single-prepack-label-code" src="${packageBarcode}" alt="Prepack barcode">` : ''}
         </div>`;
@@ -29542,7 +30600,7 @@ function medicationRangeLabelHtml(schedule, med, member, startDate, endDate, ins
         formatPrescribedDose(med, schedule.doseQty),
         totalQtyText,
         scheduleText,
-        memberDisplayName(member),
+        memberLabelName(member),
         schedule.instructions
     ], schedule.instructions ? 7 : 6);
     return `<div class="${labelClass}${packageBarcode ? ' single-prepack-coded-label' : ''}">
@@ -29551,7 +30609,7 @@ function medicationRangeLabelHtml(schedule, med, member, startDate, endDate, ins
         <div class="label-small">Strength: ${escapeHtml(formatStrengthWithPerDoseQty(schedule, med))}</div>
         <div class="label-small"><b>Total Qty: ${escapeHtml(totalQtyText)}</b></div>
         <div class="label-small">${escapeHtml(scheduleText)}</div>
-        <div class="label-small">Member: ${escapeHtml(memberDisplayName(member))}</div>
+        <div class="label-small">Member: ${escapeHtml(memberLabelName(member))}</div>
         ${instructionLine}
         ${packageBarcode ? `<img class="single-prepack-label-code" src="${packageBarcode}" alt="Prepack barcode">` : ''}
     </div>`;
@@ -29610,7 +30668,7 @@ function linkedMedicationGroupLabelHtml(schedule, med, member, date, doseTimes, 
         header,
         primaryLine,
         primaryDetails,
-        memberDisplayName(member),
+        memberLabelName(member),
         groupNote,
         ...linkedLines,
         ...instructionLines
@@ -29619,7 +30677,7 @@ function linkedMedicationGroupLabelHtml(schedule, med, member, date, doseTimes, 
         <div class="label-date label-date-with-icon">${escapeHtml(header)}${labelShiftIconHtml(prepackShift)}</div>
         <div class="label-title">${escapeHtml(primaryLine)}</div>
         <div class="label-small">${escapeHtml(primaryDetails)}</div>
-        <div class="label-small">Member: ${escapeHtml(memberDisplayName(member))}</div>
+        <div class="label-small">Member: ${escapeHtml(memberLabelName(member))}</div>
         <div class="label-small linked-label-heading"><b>${escapeHtml(groupNote)}:</b></div>
         ${linkedLines.map(linkedMedicationLabelLineHtml).join('')}
         ${instructionLines.map(line => `<div class="label-small"><b>Instructions:</b> ${escapeHtml(line)}</div>`).join('')}
@@ -29645,7 +30703,7 @@ function linkedMedicationRangeLabelHtml(schedule, med, member, startDate, endDat
         `${startDate} - ${endDate}`,
         primaryLine,
         primaryDetails,
-        memberDisplayName(member),
+        memberLabelName(member),
         groupNote,
         ...linkedLines,
         ...instructionLines
@@ -29654,7 +30712,7 @@ function linkedMedicationRangeLabelHtml(schedule, med, member, startDate, endDat
         <div class="label-date label-date-with-icon">${escapeHtml(startDate === endDate ? startDate : `${startDate} - ${endDate}`)}${labelShiftIconHtml(prepackShift)}</div>
         <div class="label-title">${escapeHtml(primaryLine)}</div>
         <div class="label-small">${escapeHtml(primaryDetails)}</div>
-        <div class="label-small">Member: ${escapeHtml(memberDisplayName(member))}</div>
+        <div class="label-small">Member: ${escapeHtml(memberLabelName(member))}</div>
         <div class="label-small linked-label-heading"><b>${escapeHtml(groupNote)}:</b></div>
         ${linkedLines.map(linkedMedicationLabelLineHtml).join('')}
         ${instructionLines.map(line => `<div class="label-small"><b>Instructions:</b> ${escapeHtml(line)}</div>`).join('')}
@@ -29783,18 +30841,24 @@ window.printSingleLabel = async function(scheduleId) {
         return;
     }
 
-    let instances = getScheduleInstancesInRange(s, startDate, endDate);
+    let instances = getScheduleInstancesInRange(s, startDate, endDate)
+        .filter(instance => scheduleInstanceCanBePrepacked(s, instance));
     if (result.labelDoseMode === 'specific') {
         instances = instances.filter(instance => instance.time === result.labelSpecificTime);
     }
     const prepackShift = result.prepackShift || 'all';
     instances = filterRowsByPrepackShift(instances.map(instance => ({ instance })), prepackShift).map(row => row.instance);
     if (instances.length === 0) {
-        await appAlert('This medication has no scheduled doses in the selected date range.');
+        await appAlert('This medication has no eligible doses in the selected date range. Doses on hold cannot be prepacked.');
         return;
     }
 
     const includeLinkedMedications = linkedForLabel.length > 0 && result.includeLinkedMedications === 'yes';
+    const linkedForInstances = targets => includeLinkedMedications
+        ? linkedForLabel.filter(linked => targets.every(target =>
+            getScheduleInstancesForDate(linked, target.date).some(instance =>
+                instance.time === target.time && scheduleInstanceCanBePrepacked(linked, instance))))
+        : [];
     const prepackSelection = {
         kind: 'schedule-list',
         scheduleIds: [s.id],
@@ -29822,8 +30886,9 @@ window.printSingleLabel = async function(scheduleId) {
     let labels = [];
     if (result.labelLayout === 'range') {
         const rangePackageCode = packageCodeForDate(startDate);
-        labels = [includeLinkedMedications
-            ? linkedMedicationRangeLabelHtml(s, med, mem, startDate, endDate, instances, linkedForLabel, prepackShift, rangePackageCode)
+        const linked = linkedForInstances(instances);
+        labels = [linked.length
+            ? linkedMedicationRangeLabelHtml(s, med, mem, startDate, endDate, instances, linked, prepackShift, rangePackageCode)
             : medicationRangeLabelHtml(s, med, mem, startDate, endDate, instances, prepackShift, rangePackageCode)];
     } else if (result.labelDoseMode === 'all') {
         const byDate = instances.reduce((acc, instance) => {
@@ -29831,15 +30896,20 @@ window.printSingleLabel = async function(scheduleId) {
             acc[instance.date].push(instance.time);
             return acc;
         }, {});
-        labels = Object.entries(byDate).map(([date, times]) =>
-            includeLinkedMedications
-                ? linkedMedicationGroupLabelHtml(s, med, mem, date, times.slice().sort((a, b) => timeToMinutes(a) - timeToMinutes(b)), linkedForLabel, prepackShift, packageCodeForDate(date))
-                : medicationLabelHtml(s, med, mem, date, times.slice().sort((a, b) => timeToMinutes(a) - timeToMinutes(b)), prepackShift, packageCodeForDate(date))
-        );
+        labels = Object.entries(byDate).map(([date, times]) => {
+            const dayTimes = times.slice().sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+            const linked = linkedForInstances(dayTimes.map(time => ({ date, time })));
+            return linked.length
+                ? linkedMedicationGroupLabelHtml(s, med, mem, date, dayTimes, linked, prepackShift, packageCodeForDate(date))
+                : medicationLabelHtml(s, med, mem, date, dayTimes, prepackShift, packageCodeForDate(date));
+        });
     } else {
-        labels = instances.map(instance => includeLinkedMedications
-            ? linkedMedicationGroupLabelHtml(s, med, mem, instance.date, [instance.time], linkedForLabel, prepackShift, packageCodeForDate(instance.date))
-            : medicationLabelHtml(s, med, mem, instance.date, [instance.time], prepackShift, packageCodeForDate(instance.date)));
+        labels = instances.map(instance => {
+            const linked = linkedForInstances([instance]);
+            return linked.length
+                ? linkedMedicationGroupLabelHtml(s, med, mem, instance.date, [instance.time], linked, prepackShift, packageCodeForDate(instance.date))
+                : medicationLabelHtml(s, med, mem, instance.date, [instance.time], prepackShift, packageCodeForDate(instance.date));
+        });
     }
 
     if (labels.length > 100 && !await appConfirm(`This will create ${labels.length} labels. Continue?`, 'Large Label Print Job')) {
@@ -31365,45 +32435,8 @@ window.printDateRangeLabels = async function(memberId, startDate, endDate, optio
     const previewQueueId = matchingQueue?.id || prepackQueueId();
     selectionForPreview.prepackQueueId = previewQueueId;
 
-    let labelCount = 0;
-    let labelsHtml = '';
-    const prepackRows = [];
-    const cursor = new Date(start);
-
-    while (cursor <= end) {
-        const yyyymmdd = localDateKey(cursor);
-
-        const doseRows = collectMemberScheduleDoseRows(memberId, yyyymmdd, yyyymmdd)
-            .filter(row => includedScheduleIds.has(row.schedule.id))
-            .filter(row => !prepackShift || prepackShift === 'all' || prepackShiftForTime(row.instance.time) === prepackShift);
-        prepackRows.push(...doseRows);
-
-        labelCount++;
-        const labelClass = getLabelClass(
-            doseRows.map(row => `${row.instance.time} ${formatMultiMedLabelName(row.schedule, row.med)} ${formatQtyForSchedule(row.schedule, row.med)}`),
-            doseRows.length + 1
-        );
-        const medRowsHtml = doseRows.length > 0
-            ? doseRows.map(row => {
-                return `<div class="label-med-row">
-                <b>${escapeHtml(row.instance.time)}</b>: ${escapeHtml(formatMultiMedLabelName(row.schedule, row.med))} (${escapeHtml(formatQtyForSchedule(row.schedule, row.med))})</div>`;
-            }).join('')
-            : '<div class="label-med-row">No included medications scheduled</div>';
-        const prepackCode = prepackPackageCode(memberId, yyyymmdd, prepackShift || 'all');
-        const existingDay = matchingQueue?.days?.find(day => day.date === yyyymmdd);
-        const prepackScanCode = existingDay?.prepackScanCode || prepackPackageScanCode(memberId, yyyymmdd, prepackShift || 'all', previewQueueId);
-        const prepackBarcode = aztecBarcodeDataUrl(prepackScanCode) || code128DataUrl(prepackScanCode) || medicationQrDataUrl(prepackScanCode) || code128DataUrl(prepackCode) || medicationQrDataUrl(prepackCode);
-
-            labelsHtml += `
-                <div class="${labelClass} prepack-day-label${prepackBarcode ? ' prepack-coded-label' : ''}">
-                    <div class="label-date label-date-with-icon">${cursor.toLocaleDateString()} - ${mem.firstName}${labelShiftIconHtml(prepackShift)}</div>
-                    ${medRowsHtml}
-                    ${prepackBarcode ? `<img class="prepack-label-code" src="${prepackBarcode}" alt="Prepack barcode">` : ''}
-                </div>`;
-        cursor.setDate(cursor.getDate() + 1);
-    }
-
-    if (labelCount > 0) {
+    const prepackRows = prepackRowsForSelection(selectionForPreview);
+    if (prepackRows.length > 0) {
         const prepackDefinition = buildPrepackDefinition(
             memberId,
             `Daily labels: ${localDateKey(start)} - ${localDateKey(end)}`,
@@ -31424,10 +32457,15 @@ window.printDateRangeLabels = async function(memberId, startDate, endDate, optio
         if (matchingQueue) {
             prepackDefinition.existingQueueId = matchingQueue.id;
             prepackDefinition.reprintedDates = prepackDefinition.days.map(day => day.date);
+            prepackDefinition.days.forEach(day => {
+                const existing = matchingQueue.days.find(candidate => candidate.date === day.date);
+                if (existing?.prepackScanCode) day.prepackScanCode = existing.prepackScanCode;
+            });
         }
+        const labelsHtml = prepackDefinition.days.map(day => prepackDayLabelHtml(prepackDefinition, day)).join('');
         previewLabelHtml(labelsHtml, prepackDefinition);
     } else {
-        void appAlert("No scheduled medications found for that date range.");
+        void appAlert('No eligible scheduled doses were found for that date range. Doses during an active hold are excluded; a dose after a finite hold ends remains eligible.', 'No Eligible Prepack Doses');
     }
 };
 

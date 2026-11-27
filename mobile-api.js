@@ -82,6 +82,37 @@
         }
     }
 
+    window.scanMedicationCodeWithCamera = async function(targetInputId, submitFunction = '', submitArgument = '') {
+        const scanner = nativePlugin('CapacitorBarcodeScanner');
+        if (!scanner?.scanBarcode) {
+            return window.appAlert?.('The camera scanner is unavailable in this build. You can still type or use a connected barcode scanner.', 'Scanner Unavailable');
+        }
+        try {
+            const result = await scanner.scanBarcode({
+                hint: 17,
+                scanButton: false,
+                scanText: ' ',
+                cameraDirection: 1,
+                scanOrientation: 3,
+                scanInstructions: 'Center an Aztec, QR, UPC, EAN, or Code 128 barcode in the camera view',
+                cancelButtonAccessibilityLabel: 'Cancel medication scan'
+            });
+            const value = String(result?.ScanResult || '').trim();
+            if (!value) return;
+            const input = document.getElementById(targetInputId);
+            if (!input) return window.appAlert?.('The medication scan field is no longer open.', 'Scan Not Applied');
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            if (submitFunction && typeof window[submitFunction] === 'function') {
+                await window[submitFunction](submitArgument);
+            }
+        } catch (error) {
+            const message = String(error?.message || error || 'The camera could not be opened.');
+            if (message.toLowerCase().includes('cancel')) return;
+            return window.appAlert?.(`${message}\n\nCheck iPhone Settings > Privacy & Security > Camera and allow PharmAtlas Mobile.`, 'Scanner Unavailable');
+        }
+    };
+
     async function loadMobileSettings() {
         try {
             const raw = await readMobileRecord(settingsKey);
@@ -839,6 +870,7 @@
         sheet.innerHTML = `
             <div class="title-bar"><div class="title-bar-text">More PharmAtlas tools</div><div class="title-bar-controls"><button type="button" aria-label="Close" onclick="toggleMobileMore(false)"></button></div></div>
             <div class="window-body mobile-more-actions">
+                <button type="button" data-mobile-tab="prepackage" onclick="mobileSwitchTab('prepackage')"><span class="win98-icon icon-box"></span>Prepackage meds</button>
                 <button type="button" data-mobile-tab="order-sets" onclick="mobileSwitchTab('order-sets')"><span class="win98-icon icon-regimen"></span>Regimens</button>
                 <button type="button" data-mobile-tab="inventory" onclick="mobileSwitchTab('inventory')"><span class="win98-icon icon-inventory"></span>Inventory</button>
                 <button type="button" data-mobile-tab="drug-info" onclick="mobileSwitchTab('drug-info')"><span class="win98-icon icon-info"></span>Drug information</button>

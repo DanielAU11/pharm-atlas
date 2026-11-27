@@ -163,12 +163,17 @@
                             <label>Med Strength:</label>
                             <select id="sched-strength-display" onchange="calculateLiveDose(); updateScheduleMedicationPreview();" style="width:100px;"></select>
                             
-                            <label>Give Qty:</label>
+                            <label id="sched-dose-qty-label">Give Qty:</label>
                             <input id="sched-dose-qty" type="number" step="0.1" style="width:50px;"  oninput="calculateLiveDose()">
                             <span id="sched-units-display"></span>
                         </div>
+                        <div id="sched-liquid-dose-container" class="field-row liquid-dose-calculator" style="display:none; margin-top:8px;">
+                            <label>Desired Dose:</label>
+                            <input id="sched-liquid-dose" type="number" min="0" step="any" oninput="calculateLiveDose()">
+                            <span id="sched-liquid-dose-unit"></span>
+                        </div>
                         <div class="field-row" style="margin-top:8px;">
-                            <label>Calculated Dose:</label>
+                            <label id="sched-calculated-dose-label">Calculated Dose:</label>
                             <input id="sched-calculated-dose" type="text" disabled style="width:150px; background: #c0c0c0; font-weight: bold;">
                         </div>
 
@@ -185,7 +190,7 @@
                                 <option value="QW">Once Weekly</option>
                                 <option value="QXW">Every X Weeks</option>
                                 <option value="XPW">X Times Per Week</option>
-                                <option value="QXH">Every X Hours</option>
+                                <option value="QXH">Every X hours (scheduled)</option>
                                 <option value="PRN">As needed</option>
                                 <option value="Monthly">Once Monthly</option>
                                 <option value="CUSTOM">User specified</option>
@@ -218,7 +223,7 @@
                         </div>
                         <div id="sched-custom-schedule" class="profile-custom-schedule schedule-custom-editor" style="display:none;"></div>
                         <div id="sched-prn-limit-container" class="field-row" style="display:none; margin-top:8px;">
-                            <label>PRN Max:</label>
+                            <label>As-needed dose limit:</label>
                             <input id="sched-prn-max-doses" type="number" min="1" step="1" style="width:45px;">
                             <span>doses per</span>
                             <input id="sched-prn-window-hours" type="number" min="1" max="168" step="1" value="24" style="width:45px;">
@@ -228,9 +233,9 @@
                                 <option value="">None</option>
                                 <option value="ONCE">One time</option>
                                 <option value="QD">Daily</option>
-                                <option value="BID">BID</option>
-                                <option value="TID">TID</option>
-                                <option value="QID">QID</option>
+                                <option value="BID">Twice daily</option>
+                                <option value="TID">Three times daily</option>
+                                <option value="QID">Four times daily</option>
                                 <option value="Nightly">Nightly</option>
                                 <option value="QOD">Every other day</option>
                                 <option value="QW">Weekly</option>
@@ -243,7 +248,6 @@
                         </div>
                         <div class="field-row" style="margin-top:8px;">
                             <span id="sched-start-date-wrap"><label>Start:</label><input id="sched-start" type="date" onchange="syncMonitoringParameterScheduleUi('sched'); updateScheduleStartPreview();"></span>
-                            <span><label>End:</label><input id="sched-end" type="date" onchange="syncMonitoringParameterScheduleUi('sched');"></span>
                             <span id="sched-start-behavior-wrap"><label>Starting today:</label><select id="sched-start-behavior" onchange="updateScheduleStartPreview()">
                                 <option value="remaining">Use remaining scheduled dose(s)</option>
                                 <option value="include-now">Include a dose now</option>
@@ -251,6 +255,7 @@
                             </select></span>
                             <span id="sched-include-today-time-wrap" style="display:none;"><label>Extra dose time:</label><input id="sched-include-today-time" type="time" onchange="updateScheduleStartPreview()" oninput="updateScheduleStartPreview()"></span>
                         </div>
+                        <div id="sched-duration" class="medication-duration" data-duration-prefix="sched"></div>
                         <div id="sched-start-calendar-preview" class="schedule-start-calendar-preview" style="display:none;"></div>
                         <div class="field-row-stacked" style="margin-top:8px;">
                             <label>Administration Time(s):</label>
@@ -365,13 +370,14 @@
                                     <label>Start:<input id="order-set-start" type="date" onchange="syncMonitoringParameterScheduleUi('order-set'); updateOrderSetDurationUi();"></label>
                                     <label>Duration:<select id="order-set-duration-mode" onchange="updateOrderSetDurationUi()"><option value="range">Date range</option><option value="days">Days</option><option value="doses">Doses</option></select></label>
                                     <label id="order-set-end-wrap">End:<input id="order-set-end" type="date" onchange="syncMonitoringParameterScheduleUi('order-set'); renderOrderSetPdfPreview();"></label>
-                                    <label id="order-set-duration-count-wrap" style="display:none;">For:<input id="order-set-duration-count" type="number" min="1" step="1" value="7" oninput="updateOrderSetDurationUi()"><span id="order-set-duration-suffix">days</span></label>
+                                    <label id="order-set-duration-count-wrap" style="display:none;">For:<input id="order-set-duration-count" type="number" min="1" max="1000" step="1" value="7" oninput="updateOrderSetDurationUi()"><span id="order-set-duration-suffix">days</span></label>
                                     <div id="order-set-duration-result" class="regimen-duration-result" aria-live="polite"></div>
                                 </div>
-                                <div id="order-set-med-list" class="regimen-med-list"></div>
                                 <div class="regimen-add-row">
                                     <button type="button" onclick="addOrderSetMedicationRow()">+ Add Medication</button>
                                 </div>
+                                <nav id="order-set-med-nav" class="regimen-med-nav" aria-label="Regimen medications"></nav>
+                                <div id="order-set-med-list" class="regimen-med-list"></div>
                             </div>
                             <div class="regimen-grid-resizer" title="Drag to resize regimen panels"></div>
                             <div class="regimen-builder-side">
@@ -451,7 +457,7 @@
                             <select id="vital-member-select" onchange="renderVitalTypeOptions()"></select>
                             <label>Type:</label>
                             <select id="vital-type" onchange="renderVitalInputs()">
-                                <option value="bp">BP / Heart Rate</option>
+                                <option value="bp">Blood Pressure / Heart Rate</option>
                                 <option value="weight">Weight</option>
                                 <option value="glucose">Blood Glucose</option>
                                 <option value="temperature">Temperature</option>
@@ -492,7 +498,12 @@
                         <legend>Register New Medication</legend>
                         <div class="field-row-stacked">
                             <label for="med-name">Name:</label>
-                            <input id="med-name" type="text" />
+                            <input id="med-name" type="text" oninput="updateInventoryDoseLimit('med')" />
+                        </div>
+                        <div class="inventory-dose-limit field-row-stacked">
+                            <label for="med-max-dose">Maximum total dose in 24 hours</label>
+                            <div><input id="med-max-dose" type="number" min="0" step="any" aria-describedby="med-max-dose-help"><span id="med-max-dose-unit"></span></div>
+                            <small id="med-max-dose-help" class="form-help"></small>
                         </div>
                         <div class="field-row" style="margin-top:8px;">
                             <label>Prescriber:</label>
@@ -907,7 +918,7 @@
                             <legend>1. Recommended Setup</legend>
                             <ol>
                                 <li>Add each person in the <strong>Members</strong> tab.</li>
-                                <li>Add providers, pharmacies, diagnoses, allergies, intolerance notes, monitoring goals, height/weight/BMI details, and contact information in each member profile.</li>
+                                <li>Add providers, pharmacies, diagnoses, allergies, intolerance notes, monitoring goals, height, weight, and body measurements, and contact information in each member profile.</li>
                                 <li>Add inventory items before scheduling them. Use formulation, stock unit, give/apply unit, expiration date, storage, barcode, and assignment fields.</li>
                                 <li>Create regimens for grouped routines such as supplements, rescue plans, or condition-specific medication groups.</li>
                                 <li>Make a backup before heavy editing or before testing a major workflow.</li>
@@ -919,7 +930,8 @@
                             <ul>
                                 <li>Use <strong>Schedule Medications</strong> to stage medications before adding them to a profile.</li>
                                 <li>Pending scheduled medications can be reviewed, modified, removed, and then finalized.</li>
-                                <li>Supported frequencies include one-time, daily, BID, TID, QID, nightly, PRN, every other day, weekly, every X weeks, X times per week, monthly, and every X hours.</li>
+                                <li>For a fixed interval, choose <strong>Every X hours (scheduled)</strong>, then enter the number of hours and the first dose time. The schedule continues overnight. Choose <strong>As needed</strong> for a medication that is not taken on a fixed schedule.</li>
+                                <li>Set a maximum total dose in 24 hours when adding or editing an inventory item. Acetaminophen is counted across products with a known ingredient strength. Check combination product ingredients against the package. A warning is not a substitute for the medication directions.</li>
                                 <li>Every X hours schedules preview upcoming times and can adjust future times after late/early documentation.</li>
                                 <li>Use linked medications when items must be taken together or when only one formulation should be selected.</li>
                                 <li>Regimen therapy days let one medication run for a smaller window inside a larger regimen, such as days 1-5 of a treatment cycle.</li>
@@ -930,7 +942,7 @@
                         <fieldset class="help-card">
                             <legend>3. Documenting Doses</legend>
                             <ul>
-                                <li>Use <strong>Administer</strong> from a member profile, regimen, calendar, scheduled medication, PRN medication, or inventory Take button.</li>
+                                <li>Use <strong>Administer</strong> from a member profile, regimen, calendar, scheduled medication, as-needed medication, or inventory Take button.</li>
                                 <li>Document the actual date/time, and mark doses as given, late, early, skipped, or missed.</li>
                                 <li>Purple timeline blocks mean a dose was given at a different time than originally scheduled.</li>
                                 <li>Skipped and missed doses remain in the administration record and affect adherence.</li>
@@ -1009,9 +1021,9 @@
                         <fieldset class="help-card">
                             <legend>10. Monitoring & Reports</legend>
                             <ul>
-                                <li>Monitoring supports BP/HR, blood glucose, weight, temperature, INR, drug levels, and custom lab goals.</li>
-                                <li>Member profiles display monitoring graphs, adherence, calendars, active medications, PRN medications, completed schedules, and administration logs.</li>
-                                <li>Medication/Supplement summaries show active scheduled and PRN items, inventory forecasts, and last documented doses.</li>
+                                <li>Monitoring supports blood pressure, heart rate, blood sugar, weight, temperature, blood clotting tests, drug levels, and custom lab goals.</li>
+                                <li>Member profiles display monitoring graphs, adherence, calendars, active and as-needed medications, completed schedules, and dose history.</li>
+                                <li>Medication/Supplement summaries show active scheduled and as-needed items, inventory forecasts, and last documented doses.</li>
                                 <li>PDFs are available for inventory, schedules, monitoring, progress notes/diary, formulary, and restock requests.</li>
                                 <li>Schedule PDFs can be used as paper check-off sheets for trips, caregivers, or periods away from the app.</li>
                             </ul>
@@ -1020,7 +1032,7 @@
                         <fieldset class="help-card">
                             <legend>11. Today, Audit & Health</legend>
                             <ul>
-                                <li>Today View shows overdue, due-soon, later, completed, and PRN items for quick daily work.</li>
+                                <li>Today View shows overdue, due-soon, later, completed, and as-needed items for quick daily work.</li>
                                 <li>Setup Guide walks through a first-use checklist and can jump directly to the needed tab.</li>
                                 <li>Hover help adds small question-mark tips near common controls and can be disabled from the Dashboard.</li>
                                 <li>Workflow Health Check looks for broken schedule links, orphaned records, duplicate barcodes, missing times, impossible stock counts, stale prepack labels, return/waste inconsistencies, monitoring link problems, and pending unapproved medication work.</li>
@@ -1047,7 +1059,7 @@
                             <div class="help-checklist">
                                 <label><input type="checkbox"> Verify medication names, strengths, formulations, and doses.</label>
                                 <label><input type="checkbox"> Confirm start dates, end dates, frequencies, and administration times.</label>
-                                <label><input type="checkbox"> Review allergies, intolerances, linked medications, and PRN maximum dose settings.</label>
+                                <label><input type="checkbox"> Review allergies, intolerances, linked medications, and maximum dose settings.</label>
                                 <label><input type="checkbox"> Test labels with your printer before relying on a large print job.</label>
                                 <label><input type="checkbox"> Test inventory subtraction for each formulation type you use.</label>
                                 <label><input type="checkbox"> Confirm Med Kit stock movements match your real-world kit counts.</label>
@@ -1108,7 +1120,12 @@
                 <div style="flex: 1; min-width:0;">
                     <div class="field-row">
                         <label>Name:</label>
-                        <input id="modal-med-name" type="text" style="width:100%;">
+                        <input id="modal-med-name" type="text" style="width:100%;" oninput="updateInventoryDoseLimit('modal')">
+                    </div>
+                    <div class="inventory-dose-limit field-row-stacked">
+                        <label for="modal-max-dose">Maximum total dose in 24 hours</label>
+                        <div><input id="modal-max-dose" type="number" min="0" step="any" aria-describedby="modal-max-dose-help"><span id="modal-max-dose-unit"></span></div>
+                        <small id="modal-max-dose-help" class="form-help"></small>
                     </div>
                     <div class="field-row">
                         <label>Control Level:</label>
@@ -1196,7 +1213,7 @@
                 </div>
                 <div id="modal-single-strength-fields" class="field-row" style="margin-top:6px;">
                     <label>Strength:</label><input id="modal-strength" type="number" min="0" step="any" style="width:80px;">
-                    <label>Units:</label><input id="modal-units" type="text" list="strength-unit-options" style="width:80px;">
+                    <label>Units:</label><input id="modal-units" type="text" list="strength-unit-options" style="width:80px;" onchange="updateInventoryDoseLimit('modal')">
                     <label>per</label><input id="modal-per-amount" type="number" min="0" step="any" style="width:60px;">
                     <input id="modal-per-unit" type="text" style="width:70px;" placeholder="mL">
                 </div>
@@ -1293,6 +1310,8 @@
                     <label class="field-row-stacked">First Name<input id="m-first" type="text"></label>
                     <label class="field-row-stacked profile-middle-name">Middle<input id="m-middle" type="text"></label>
                     <label class="field-row-stacked">Last Name<input id="m-last" type="text"></label>
+                    <label class="field-row-stacked profile-nickname-field">Nickname for labels<input id="m-nickname" type="text" placeholder="Optional"></label>
+                    <label class="profile-label-name-choice"><input id="m-use-nickname-labels" type="checkbox">Use nickname on medication and prepack labels</label>
                 </div>
 
                 <div class="profile-demo-grid">
@@ -1301,15 +1320,19 @@
                         <option value="Female">Female (Pink)</option>
                     </select></label>
                     <label>Age<input id="m-age" type="number"></label>
-                    <label>DOB<input id="m-dob" type="date"></label>
-                    <label>Height<input id="m-height" type="number" step="0.1" oninput="updateMemberBmiPreview()"></label>
-                    <label>Units<select id="m-height-unit" onchange="updateMemberBmiPreview()"><option value="in">in</option><option value="cm">cm</option></select></label>
-                    <label>Weight<input id="m-current-weight" type="number" step="0.1" oninput="updateMemberBmiPreview()"></label>
-                    <label>Units<select id="m-current-weight-unit" onchange="updateMemberBmiPreview()"><option value="lb">lb</option><option value="kg">kg</option></select></label>
-                    <label>BMI<input id="m-bmi" type="text" readonly></label>
-                    <label>IBW (kg)<input id="m-ibw" type="text" readonly></label>
-                    <label>Adj BW (kg)<input id="m-adjusted-weight" type="text" readonly></label>
-                    <label>BSA (m2)<input id="m-bsa" type="text" readonly></label>
+                    <label>Date of birth<input id="m-dob" type="date"></label>
+                    <div class="profile-measure-fields">
+                        <label>Height<input id="m-height" type="number" step="0.1" oninput="updateMemberBmiPreview()"></label>
+                        <label>Units<select id="m-height-unit" aria-label="Height units" onchange="updateMemberBmiPreview()"><option value="in">in</option><option value="cm">cm</option></select></label>
+                    </div>
+                    <div class="profile-measure-fields">
+                        <label>Weight<input id="m-current-weight" type="number" step="0.1" oninput="updateMemberBmiPreview()"></label>
+                        <label>Units<select id="m-current-weight-unit" aria-label="Weight units" onchange="updateMemberBmiPreview()"><option value="lb">lb</option><option value="kg">kg</option></select></label>
+                    </div>
+                    <label>Body mass index<input id="m-bmi" type="text" readonly></label>
+                    <label>Ideal weight (kg)<input id="m-ibw" type="text" readonly></label>
+                    <label>Adjusted weight (kg)<input id="m-adjusted-weight" type="text" readonly></label>
+                    <label>Body surface area (m2)<input id="m-bsa" type="text" readonly></label>
                     <label class="profile-calendar-color-field">Calendar color
                         <span class="member-calendar-color-picker" id="m-calendar-color-picker">
                             <span class="member-calendar-color-swatch" aria-hidden="true"></span>
@@ -1687,7 +1710,7 @@
             </fieldset>
 
             <fieldset data-member-section="orders" style="margin-top:10px;">
-                <legend>PRN Medications</legend>
+                <legend>As-needed Medications</legend>
                 <div id="member-prn-meds-list"></div>
             </fieldset>
 
@@ -1707,7 +1730,7 @@
                         <label class="field-row-stacked lab-title-control">Title<input id="member-lab-title" type="text" placeholder="e.g. CMP 8/14/26"></label>
                         <label class="field-row-stacked">Document date<input id="member-lab-date" type="date"></label>
                         <label class="field-row-stacked lab-file-control">PDF file<input id="member-lab-pdf-input" type="file" accept="application/pdf"></label>
-                        <label class="field-row-stacked lab-notes-control">Notes<textarea id="member-lab-notes" rows="2" placeholder="e.g. CMP, CBC, INR, lipid panel"></textarea></label>
+                        <label class="field-row-stacked lab-notes-control">Notes<textarea id="member-lab-notes" rows="2" placeholder="e.g. blood count, blood clotting test, cholesterol panel"></textarea></label>
                         <div class="lab-upload-actions">
                             <button type="button" onclick="addMemberLabPdf()">Add Lab PDF</button>
                         </div>
@@ -1755,8 +1778,12 @@
         <div class="window-body">
             <input type="hidden" id="mod-sched-id">
             <div id="mod-start-date-wrap" class="field-row-stacked"><label>Start Date</label><input id="mod-start" type="date" onchange="syncMonitoringParameterScheduleUi('mod');"></div>
-            <div class="field-row-stacked"><label>End Date</label><input id="mod-end" type="date" onchange="syncMonitoringParameterScheduleUi('mod');"></div>
-            <div class="field-row-stacked"><label>Dose Quantity</label><input id="mod-dose-qty" type="number" step="0.1"></div>
+            <div id="mod-duration" class="medication-duration" data-duration-prefix="mod"></div>
+            <div class="field-row-stacked" id="mod-liquid-dose-row" hidden>
+                <label for="mod-liquid-dose">Desired dose <span id="mod-liquid-dose-unit"></span></label>
+                <input id="mod-liquid-dose" type="number" min="0" step="any" oninput="updateModifiedLiquidDose()">
+            </div>
+            <div class="field-row-stacked"><label id="mod-dose-qty-label" for="mod-dose-qty">Dose quantity</label><input id="mod-dose-qty" type="number" step="any"></div>
             <div class="field-row-stacked"><label>Prescriber</label><select id="mod-prescriber"></select></div>
             <div class="field-row-stacked"><label>Frequency</label>
                 <select id="mod-freq" onchange="renderFrequencyControls('mod')">
@@ -1770,7 +1797,7 @@
                     <option value="QW">Once Weekly</option>
                     <option value="QXW">Every X Weeks</option>
                     <option value="XPW">X Times Per Week</option>
-                    <option value="QXH">Every X Hours</option>
+                    <option value="QXH">Every X hours (scheduled)</option>
                     <option value="PRN">As needed</option>
                     <option value="Monthly">Once Monthly</option>
                     <option value="CUSTOM">User specified</option>
@@ -1792,7 +1819,7 @@
                 <span class="weekday-option"><input id="mod-weekday-6" type="checkbox" value="6"><label for="mod-weekday-6">Sat</label></span>
             </div>
             <div id="mod-custom-schedule" class="profile-custom-schedule schedule-custom-editor" style="display:none;"></div>
-            <div id="mod-prn-limit-container" class="field-row" style="display:none;"><label>PRN Max:</label><input id="mod-prn-max-doses" type="number" min="1" step="1" style="width:45px;"><span>doses per</span><input id="mod-prn-window-hours" type="number" min="1" max="168" step="1" value="24" style="width:45px;"><span>hrs</span><label>Frequency:</label><select id="mod-prn-schedule-freq" onchange="renderFrequencyControls('mod')"><option value="">None</option><option value="ONCE">One time</option><option value="QD">Daily</option><option value="BID">BID</option><option value="TID">TID</option><option value="QID">QID</option><option value="Nightly">Nightly</option><option value="QOD">Every other day</option><option value="QW">Weekly</option><option value="QXW">Every X weeks</option><option value="XPW">X times per week</option><option value="QXH">Every X hours</option><option value="Monthly">Monthly</option></select></div>
+            <div id="mod-prn-limit-container" class="field-row" style="display:none;"><label>As-needed dose limit:</label><input id="mod-prn-max-doses" type="number" min="1" step="1" style="width:45px;"><span>doses per</span><input id="mod-prn-window-hours" type="number" min="1" max="168" step="1" value="24" style="width:45px;"><span>hours</span><label>Frequency:</label><select id="mod-prn-schedule-freq" onchange="renderFrequencyControls('mod')"><option value="">None</option><option value="ONCE">One time</option><option value="QD">Daily</option><option value="BID">Twice daily</option><option value="TID">Three times daily</option><option value="QID">Four times daily</option><option value="Nightly">Nightly</option><option value="QOD">Every other day</option><option value="QW">Weekly</option><option value="QXW">Every X weeks</option><option value="XPW">X times per week</option><option value="QXH">Every X hours</option><option value="Monthly">Monthly</option></select></div>
                             <div class="field-row link-rule-row"><label>Link to</label><div id="mod-link-target" class="link-choice-panel"></div><label>Meaning</label><select id="mod-link-mode" onchange="markModifierLinksEdited()"><option value="">None</option><option value="mixed" disabled>Mixed link meanings</option><option value="together">And - take together</option><option value="choose-one">Or - choose one</option><option value="followed-by">Followed by</option></select></div>
             <div id="mod-linked-timing-impact" class="linked-timing-impact" style="display:none;"></div>
             <div class="field-row-stacked"><label>Administration Time(s)</label><div id="mod-time-fields"></div></div>

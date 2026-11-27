@@ -233,6 +233,29 @@ app.whenReady().then(async () => {
 
     await win.webContents.executeJavaScript(`
         toggleMobileMore(false);
+        switchTab('prepackage');
+        activePrepackQueueId = db.prepackQueues.find(queue => queue.status !== 'completed')?.id || '';
+        renderPrepackageQueues();
+        true;
+    `);
+    await pause(120);
+    await capture(win, 'prepackage-workspace');
+    const prepackageWorkspace = await win.webContents.executeJavaScript(`(() => {
+        const panel = document.getElementById('panel-prepackage');
+        const workspace = document.getElementById('prepack-workspace');
+        const cameraButton = workspace.querySelector('.mobile-camera-scan-button');
+        return {
+            visible: getComputedStyle(panel).display !== 'none',
+            hasQueue: document.querySelectorAll('#prepack-active-list .prepack-queue-row').length > 0,
+            scannerInput: !!document.getElementById('prepack-scan-input'),
+            cameraButton: !!cameraButton && getComputedStyle(cameraButton).display !== 'none',
+            cameraIsButton: cameraButton?.tagName === 'BUTTON',
+            overflow: Math.max(0, workspace.scrollWidth - workspace.clientWidth),
+            pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+        };
+    })()`);
+
+    await win.webContents.executeJavaScript(`
         switchTab('schedules');
         ensureMobileScheduleStepper();
         setMobileScheduleStep('timing');
@@ -307,6 +330,21 @@ app.whenReady().then(async () => {
             overflow: grid.scrollWidth - grid.clientWidth
         };
     })()`);
+    const monthDayPreview = await win.webContents.executeJavaScript(`(async () => {
+        const day = document.querySelector('#calendar-grid .calendar-month-dose')?.closest('.calendar-day[role="button"]');
+        day?.click();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const modal = document.getElementById('action-modal');
+        const title = document.getElementById('action-modal-title')?.textContent || '';
+        const result = {
+            opened: modal?.style.display === 'flex',
+            isDayPreview: /schedule/i.test(title),
+            hasRows: modal?.querySelectorAll('.calendar-day-preview-row').length > 0,
+            modifyButtons: modal?.querySelectorAll('.calendar-day-preview-row button').length || 0
+        };
+        document.getElementById('action-modal-cancel')?.click();
+        return result;
+    })()`);
 
     await win.webContents.executeJavaScript(`
         switchTab('schedules');
@@ -338,7 +376,10 @@ app.whenReady().then(async () => {
         switchTab('order-sets');
         ensureMobileRegimenStepper();
         setMobileRegimenStep('medications');
-        if (!document.querySelector('#order-set-med-list .order-set-med-row')) addOrderSetMedicationRow();
+        const med = db.inventory.find(item => item.name);
+        addOrderSetMedicationRow({ medId:med.id, doseQty:1, freq:'QD', times:['08:00'] });
+        addOrderSetMedicationRow({ medId:med.id, doseQty:2, freq:'BID', times:['08:00','20:00'] });
+        document.querySelector('#order-set-med-nav button').click();
         true;
     `);
     await pause(160);
@@ -347,11 +388,15 @@ app.whenReady().then(async () => {
         const fieldset = document.querySelector('.regimen-builder-fieldset');
         const active = Array.from(fieldset.querySelectorAll('[data-mobile-regimen-step].mobile-regimen-step-active'));
         const row = document.querySelector('.order-set-med-row');
+        const nav = fieldset.querySelector('#order-set-med-nav');
         return {
             buttons: fieldset.querySelectorAll('[data-mobile-regimen-step-button]').length,
             selected: fieldset.querySelector('[data-mobile-regimen-step-button].active')?.dataset.mobileRegimenStepButton,
             activeGroups: active.length,
             wrongGroups: active.filter(element => element.dataset.mobileRegimenStep !== 'medications').length,
+            visibleEditors: fieldset.querySelectorAll('.order-set-med-row:not([hidden])').length,
+            navigatorButtons: nav.querySelectorAll('button').length,
+            navigated: row.classList.contains('active') && nav.querySelector('button').getAttribute('aria-pressed') === 'true',
             rowOverflow: row ? row.scrollWidth - row.clientWidth : 0,
             pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
         };
@@ -389,11 +434,13 @@ app.whenReady().then(async () => {
         return results;
     })()`);
 
-    const result = { closed, open, memberSummary, memberMain, memberTabStability, doseSheet, moreSheet, scheduleSteps, todayDashboard, weekCalendar, monthCalendar, medicationSearch, regimenPlanner, regimenReview, bottomNavigation, consoleErrors: errors };
+    const result = { closed, open, memberSummary, memberMain, memberTabStability, doseSheet, moreSheet, prepackageWorkspace, scheduleSteps, todayDashboard, weekCalendar, monthCalendar, monthDayPreview, medicationSearch, regimenPlanner, regimenReview, bottomNavigation, consoleErrors: errors };
     const failed = closed.mobileTitle !== 'PharmAtlas Mobile' || closed.viewMode !== 'grid' || !closed.gridVisible || !closed.handleVisible || closed.handleCount !== '1' ||
         !closed.bodyVisible || !closed.reportsCollapsed || closed.reportActionCount !== 4 || !closed.hasCreatePrepack || closed.pageOverflow > 0 || !closed.medicationCardFits || !closed.medicationActionsCompact || !open.open || !open.bodyVisible || !open.dockVisible ||
         open.dockWidth >= open.viewportWidth || !open.fitsViewport || !open.footerVisible || !open.memberSaveHidden || !doseSheet.visible || !doseSheet.compact ||
-        doseSheet.actions !== 2 || !moreSheet.visible || !moreSheet.compact || moreSheet.buttons !== 4 ||
+        doseSheet.actions !== 2 || !moreSheet.visible || !moreSheet.compact || moreSheet.buttons !== 5 ||
+        !prepackageWorkspace.visible || !prepackageWorkspace.hasQueue || !prepackageWorkspace.scannerInput || !prepackageWorkspace.cameraButton ||
+        !prepackageWorkspace.cameraIsButton || prepackageWorkspace.overflow > 0 || prepackageWorkspace.pageOverflow > 0 ||
         scheduleSteps.buttons !== 3 || scheduleSteps.selected !== 'timing' || scheduleSteps.activeGroups < 1 ||
         scheduleSteps.wrongGroups > 0 || scheduleSteps.pageOverflow > 0 || !closed.memberSaveHidden || closed.memberActionButtons !== 2 || closed.visibleProfileTabs !== 4 || !closed.diaryTabHidden ||
         memberSummary.tableOverflow > 0 || memberSummary.rowOverflow > 0 || !memberSummary.cards || !memberSummary.labels || !memberSummary.saveHidden || memberSummary.pageOverflow > 0 ||
@@ -403,9 +450,10 @@ app.whenReady().then(async () => {
         todayDashboard.buttons !== 6 || !todayDashboard.actualButtons || !todayDashboard.active || !todayDashboard.validAttentionRows || todayDashboard.pageOverflow > 0 ||
         !weekCalendar.agenda || weekCalendar.headers !== 0 || weekCalendar.days !== 7 || weekCalendar.dayHeadings !== 7 || weekCalendar.overflow > 0 ||
         !monthCalendar.month || monthCalendar.headers !== 7 || monthCalendar.days < 35 || monthCalendar.columns !== 7 || monthCalendar.overflow > 0 ||
+        !monthDayPreview.opened || !monthDayPreview.isDayPreview || !monthDayPreview.hasRows || monthDayPreview.modifyButtons < 1 ||
         !medicationSearch.customResultsVisible || medicationSearch.resultCount < 1 || !medicationSearch.nativeDatalistRemoved || !medicationSearch.selectedMedication || medicationSearch.overflow > 0 ||
         regimenPlanner.buttons !== 3 || regimenPlanner.selected !== 'medications' || regimenPlanner.activeGroups < 2 || regimenPlanner.wrongGroups > 0 ||
-        regimenPlanner.rowOverflow > 0 || regimenPlanner.pageOverflow > 0 ||
+        regimenPlanner.rowOverflow > 0 || regimenPlanner.pageOverflow > 0 || regimenPlanner.visibleEditors !== 1 || regimenPlanner.navigatorButtons < 2 || !regimenPlanner.navigated ||
         regimenReview.selected !== 'review' || !regimenReview.visible || !regimenReview.fitsViewport || regimenReview.pageOverflow > 0 ||
         Object.values(bottomNavigation).some(tab => !tab.visible || !tab.active || tab.scrollTop !== 0 || tab.otherVisible !== 0) || errors.length > 0;
     process.stdout.write(JSON.stringify(result, null, 2));

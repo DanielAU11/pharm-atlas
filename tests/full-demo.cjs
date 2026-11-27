@@ -87,6 +87,60 @@ app.whenReady().then(async () => {
             criticalStatus: monitoringParameterNumericStatus({ targetLow: 2, targetHigh: 4, criticalLow: 1, criticalHigh: 5 }, 6).code === 'critical',
             targetStatus: monitoringParameterNumericStatus({ targetLow: 2, targetHigh: 4, criticalLow: 1, criticalHigh: 5 }, 3).code === 'in-target'
         };
+        const nicknameLogic = {
+            selected: memberLabelName({ firstName: 'Legal', lastName: 'Name', nickname: 'Sunny', useNicknameOnLabels: true }) === 'Sunny',
+            optional: memberLabelName({ firstName: 'Legal', lastName: 'Name', nickname: 'Sunny', useNicknameOnLabels: false }) === 'Legal Name'
+        };
+        const liquidMedication = {
+            isLiquid: true,
+            isCombination: false,
+            strengthAmount: 250,
+            activeUnit: 'mg',
+            perAmount: 5,
+            perUnit: 'mL',
+            administrationUnit: 'mL',
+            units: 'mg/mL'
+        };
+        const liquidDoseLogic = {
+            volume: liquidVolumeForDose(liquidMedication, 500),
+            reverseDose: liquidDoseForVolume(liquidMedication, 10)
+        };
+        const finiteHoldSchedule = {
+            id: 'finite-hold-test',
+            memberId: 'demo-member',
+            manualHold: {
+                active: true,
+                untilAt: new Date('2026-11-21T12:00:00').toISOString()
+            }
+        };
+        const finiteHoldPrepackLogic = {
+            beforeEndBlocked: !scheduleInstanceCanBePrepacked(finiteHoldSchedule, { date: '2026-11-21', time: '11:59' }),
+            afterEndAllowed: scheduleInstanceCanBePrepacked(finiteHoldSchedule, { date: '2026-11-21', time: '12:01' })
+        };
+        const oneTimeSchedule = {
+            id: 'one-time-documentation-test',
+            memberId: 'demo-member',
+            medId: db.inventory[0].id,
+            freq: 'ONCE',
+            isOneTime: true,
+            doseQty: 1,
+            startDate: '2026-11-21',
+            endDate: '2026-11-21',
+            specificTime: '23:59'
+        };
+        const oneTimeDocumented = await administerScheduleRecord(oneTimeSchedule, {
+            doseStatus: 'missed',
+            scheduledDate: '2026-11-21',
+            scheduledTime: '23:59',
+            actualDate: '2026-11-21',
+            actualTime: '23:59',
+            doseNote: 'Regression test'
+        }, 'Regression test', { adjustPattern: false });
+        const oneTimeLogic = {
+            documented: oneTimeDocumented,
+            completed: oneTimeSchedule.status === 'completed'
+        };
+        db.history = db.history.filter(entry => entry.scheduleId !== oneTimeSchedule.id);
         const linkDialogPromise = chooseLinkedMedications('Link Orders Demo', scheduleLinkChoices('demo-member', 'sched-lisinopril'), [], {
             mode: 'followed-by',
             followDelayMinutes: 90,
@@ -171,12 +225,17 @@ app.whenReady().then(async () => {
         const originalAppAlert = window.appAlert;
         let lazyScannerRegistrations = 0;
         let scannerOptions = null;
+        let medicationScannerOptions = null;
         window.Capacitor = {
             getPlatform: () => 'ios',
             registerPlugin: name => {
                 if (name === 'CapacitorBarcodeScanner') lazyScannerRegistrations += 1;
                 return { scanBarcode: async options => {
                     scannerOptions = options;
+                    if (options.hint === 17) {
+                        medicationScannerOptions = options;
+                        return { ScanResult: 'PA-MEDICATION-CODE' };
+                    }
                     return { ScanResult: '' };
                 } };
             }
@@ -184,13 +243,28 @@ app.whenReady().then(async () => {
         window.PharmAtlasNativePlugins = {};
         window.appAlert = async () => true;
         await window.scanMobileDesktopQr();
+        const pairingScannerOptions = scannerOptions;
+        const medicationScanInput = document.createElement('input');
+        medicationScanInput.id = 'demo-medication-scan';
+        document.body.appendChild(medicationScanInput);
+        let medicationScanSubmitted = false;
+        window.demoMedicationScanSubmit = async () => { medicationScanSubmitted = true; };
+        await window.scanMedicationCodeWithCamera('demo-medication-scan', 'demoMedicationScanSubmit');
+        const medicationScannerLogic = {
+            allFormats: medicationScannerOptions?.hint === 17,
+            cameraDirection: medicationScannerOptions?.cameraDirection === 1,
+            applied: medicationScanInput.value === 'PA-MEDICATION-CODE',
+            submitted: medicationScanSubmitted
+        };
+        medicationScanInput.remove();
+        delete window.demoMedicationScanSubmit;
         window.Capacitor = originalCapacitor;
         window.appAlert = originalAppAlert;
         const lazyNativeScanner = lazyScannerRegistrations === 1;
-        const nativeScannerOptionsComplete = scannerOptions?.scanButton === false
-            && scannerOptions?.scanText === ' '
-            && scannerOptions?.hint === 0
-            && scannerOptions?.cameraDirection === 1;
+        const nativeScannerOptionsComplete = pairingScannerOptions?.scanButton === false
+            && pairingScannerOptions?.scanText === ' '
+            && pairingScannerOptions?.hint === 0
+            && pairingScannerOptions?.cameraDirection === 1;
         return {
             qodOriginalDates: originalDates.slice(0, 4).map(item => item.date + ' ' + item.time),
             qodAfterDates: afterDates.slice(0, 5).map(item => item.date + ' ' + item.time),
@@ -198,6 +272,10 @@ app.whenReady().then(async () => {
             linkedDraftCount: linkedDrafts.length,
             linkedTimeAligned: linkedDrafts.every(item => item.times[0] === '09:15'),
             followedByLogic,
+            nicknameLogic,
+            liquidDoseLogic,
+            finiteHoldPrepackLogic,
+            oneTimeLogic,
             linkDialogUi,
             panels,
             unresolvedButtons,
@@ -211,6 +289,7 @@ app.whenReady().then(async () => {
             mobileCompanionPanel: !!document.getElementById('mobile-companion-panel'),
             lazyNativeScanner,
             nativeScannerOptionsComplete,
+            medicationScannerLogic,
             mobilePairingControls: {
                 scannerFunction: typeof window.scanMobileDesktopQr === 'function',
                 textFunction: typeof window.pairMobileWithDesktop === 'function',
@@ -255,11 +334,14 @@ app.whenReady().then(async () => {
 
     const failed = !logic.pastPreserved || !logic.qodFutureMoved || !logic.linkedTimeAligned ||
         Object.values(logic.followedByLogic || {}).some(value => !value) || !logic.linkDialogUi?.rendered ||
+        Object.values(logic.nicknameLogic || {}).some(value => !value) || logic.liquidDoseLogic?.volume !== 10 || logic.liquidDoseLogic?.reverseDose !== 500 ||
+        Object.values(logic.finiteHoldPrepackLogic || {}).some(value => !value) || Object.values(logic.oneTimeLogic || {}).some(value => !value) ||
         logic.linkDialogUi.relationshipButtons !== 3 || !logic.linkDialogUi.searchInput || logic.linkDialogUi.actualButtons < 2 || logic.linkDialogUi.overflow > 0 ||
         !logic.linkDialogUi.validationStayedOpen || !logic.linkDialogUi.validationMessage ||
         Object.values(logic.panels).some(value => !value) || logic.unresolvedButtons.length > 0 ||
         logic.inventoryRows < 5 || logic.scheduleRows < 6 || logic.prepackReturnable < 1 ||
         !logic.barcodeRendered || !logic.persistence || !logic.mobileCompanionPanel || !logic.lazyNativeScanner || !logic.nativeScannerOptionsComplete ||
+        Object.values(logic.medicationScannerLogic || {}).some(value => !value) ||
         Object.values(logic.mobilePairingControls || {}).some(value => !value) || !logic.simplifiedMobileNavigation ||
         !logic.checkboxLayout?.rendered || !logic.checkboxLayout?.scrollable || !logic.checkboxLayout?.contained || logic.checkboxLayout?.visibleFixedCount > 0 ||
         logic.overflow > 0 || logic.renderErrors.length > 0 || errors.length > 0;

@@ -35,6 +35,10 @@ Supported frequencies include one-time, QD, BID, TID, QID, nightly, PRN, every o
 
 Recurring orders include future time previews. A user can move only one dose or explicitly reschedule that dose and all future occurrences; every-other-day cadence and every-X-hours spacing are preserved. Single-dose retiming keeps the rest of the schedule unchanged, and affected prepacks prompt for updated labels.
 
+Schedule recurring medications by end date, number of calendar days, or number of scheduled doses. A dose-count course ends at the exact final scheduled dose, even when more times normally appear on the last day. As-needed medications can use days or an end date.
+
+The Regimen Builder lets you select or duplicate medications from the list and edit one at a time. Therapy dates, linked medications, and instructions live in an expandable section. For a dose-count regimen, scheduled medications each receive their own cutoff; one-time medications stay one-time, and as-needed medications use the overall date range.
+
 Member profiles include an Epic-inspired medication work side panel for staging new medications, regimen assignments, monitoring reminders, modifications, reorders, and discontinuations. Changes are applied together with Approve Changes and refresh live in the open profile.
 
 ### Safety Features
